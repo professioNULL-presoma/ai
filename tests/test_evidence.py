@@ -79,3 +79,43 @@ def test_quote_number_missing_from_line_is_rejected_even_if_line_has_more():
     ])]
     # 2029년은 원문에 없는 날짜 → 비슷해도 근거 아님
     assert locate("계약기간은 2027년 1월 1일부터 2029년 12월 31일까지로 한다.", 1, None, pages) is None
+
+
+# ---------- 리뷰 반영 2: 숫자 중간에서 시작하는 일치, 금액 단위가 다른 유사 일치 ----------
+
+UNIT_PAGES = [DocumentPage(page=1, text="x", lines=[
+    OcrLine(text="15만원은 퇴실 시 보증금에서 공제한다.", confidence=0.99, bbox=[0, 0, 1, 1]),
+    OcrLine(text="관리비는 매월 5천원으로 한다.", confidence=0.99, bbox=[0, 0, 1, 1]),
+])]
+
+
+def test_exact_match_cannot_start_in_the_middle_of_a_number():
+    # "5만원은…"이 "15만원은…"의 뒷부분과 일치하면 안 됨
+    assert locate("5만원은 퇴실 시 보증금에서 공제한다.", 1, None, UNIT_PAGES) is None
+
+
+def test_exact_match_cannot_end_in_the_middle_of_a_number():
+    pages = [DocumentPage(page=1, text="x", lines=[OcrLine(text="보증금은 150만원이다.", confidence=0.99, bbox=[0, 0, 1, 1])])]
+    assert locate("보증금은 15", 1, None, pages) is None
+
+
+def test_similar_match_checks_amount_unit():
+    # 숫자(5)는 같지만 단위가 천 ≠ 만 → 근거 아님
+    assert locate("관리비는 매월 5만원으로 한다.", 1, None, UNIT_PAGES) is None
+
+
+def test_similar_match_still_works_when_units_match():
+    ev = locate("관리비는 매월 5천 원으로 한다", 1, None, UNIT_PAGES)  # 띄어쓰기·마침표만 다름
+    assert ev is not None and ev.text == "관리비는 매월 5천원으로 한다."
+
+
+def test_separate_numbers_with_space_are_not_mid_number():
+    pages = [DocumentPage(page=1, text="x", lines=[OcrLine(text="소재지: 가상로 123, 101동 202호", confidence=0.99, bbox=[0, 0, 1, 1])])]
+    ev = locate("101동 202호", 1, None, pages)
+    assert ev is not None
+
+
+def test_comma_inside_number_still_counts_as_mid_number():
+    pages = [DocumentPage(page=1, text="x", lines=[OcrLine(text="보증금 1,500만원", confidence=0.99, bbox=[0, 0, 1, 1])])]
+    assert locate("500만원", 1, None, pages) is None
+    assert locate("1,500만원", 1, None, pages) is not None
