@@ -189,7 +189,9 @@ pytest
 - 입력 `pages`: `/ocr` 응답의 `pages`를 그대로 넣는다. `lines`·`width`·`height`가 있으면 원문 근거에 위치(`bbox`, 0~1 비율)가 붙고, `text`만 있어도 동작한다
 - **원문 근거 검증**: LLM이 인용한 문장을 OCR 결과에서 다시 찾아 실제 원문·페이지·위치로 바꾼다. 원문에서 찾지 못한 인용은 버린다
 - 응답 `meta`의 `model_name`, `model_version`, `prompt_version`은 DB에 그대로 저장한다 (프롬프트를 바꾸면 버전을 올림)
-- LLM 호출 실패는 `502`. 계약서 내용은 로그에 남기지 않고 토큰 수·시간만 남긴다
+- **오류**: 시간 초과 `504`, 그 밖의 LLM 호출 실패 `502` (`detail`에 사유). 계약서 내용은 로그에 남기지 않고 토큰 수·시간만 남긴다
+- **제한 시간·재시도**: 단계별 제한 시간 `/extract` 90초, `/review` 180초 (`LLM_EXTRACT_TIMEOUT_SEC`, `LLM_REVIEW_TIMEOUT_SEC`). ai는 재시도하지 않고(`LLM_MAX_RETRIES=0`) backend가 재시도를 맡는다
+- **근거 찾는 순서**: 모든 페이지에서 정확히 일치하는 문장을 먼저 찾고, 없으면 비슷한 한 줄을 쓴다. 비슷한 줄은 인용문의 숫자(금액·날짜)가 모두 들어 있을 때만 인정 (예: "5만원" 인용에 "15만원" 줄은 안 붙음)
 
 ### `POST /extract` 계약 조건 정리
 
@@ -255,7 +257,7 @@ pytest
 }
 ```
 
-모든 키는 항상 들어 있다 (값이 없으면 `null`·`[]`). 이 응답을 그대로 `/review`의 `contract`에 넣는다 (키를 빼면 `422`).
+모든 키는 항상 들어 있다 (값이 없으면 `null`·`[]`). `special_terms`에는 OCR 원문에서 확인된 특약만 담기므로 `evidence`가 항상 있다. 이 응답을 그대로 `/review`의 `contract`에 넣는다 (키를 빼면 `422`).
 
 코드값: `lease_type` MONTHLY_RENT / JEONSE / OTHER, `contract_kind` NEW / RENEWAL / OTHER, `property_type` ONE_ROOM / OFFICETEL / APARTMENT / VILLA / HOUSE / OTHER, `deposit_schedule[].kind` CONTRACT / INTERIM / BALANCE / OTHER
 

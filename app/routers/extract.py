@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from app.config import get_settings
 from app.schemas.extract import ExtractRequest, ExtractResponse
 from app.services.extract import extract
-from app.services.llm import LlmError, get_llm
+from app.services.llm import LlmError, LlmTimeout, get_llm
 
 router = APIRouter(tags=["analysis"])
 
@@ -19,7 +19,10 @@ router = APIRouter(tags=["analysis"])
     ),
 )
 def run_extract(req: ExtractRequest) -> ExtractResponse:
+    s = get_settings()
     try:
-        return extract(req.pages, get_llm(), get_settings().llm_model)
+        return extract(req.pages, get_llm(), s.llm_model, s.llm_extract_timeout_sec)
+    except LlmTimeout as e:
+        raise HTTPException(504, str(e)) from e
     except LlmError as e:
         raise HTTPException(502, str(e)) from e

@@ -53,9 +53,11 @@ class FakeLlm:
 
     def __init__(self, responses: dict):
         self.responses = responses
+        self.timeouts: list[float] = []
 
-    def parse(self, system, user, schema):
+    def parse(self, system, user, schema, timeout):
         assert "[페이지 1]" in user  # 페이지 번호가 붙어 들어가는지
+        self.timeouts.append(timeout)
         return self.responses[schema], "fake-model-2026"
 
 

@@ -13,32 +13,41 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class LlmError(RuntimeError):
-    pass
+    """LLM 호출 실패 → 502"""
+
+
+class LlmTimeout(LlmError):
+    """제한 시간 초과 → 504"""
 
 
 class Llm(Protocol):
-    def parse(self, system: str, user: str, schema: type[T]) -> tuple[T, str]:
-        """(파싱된 응답, 실제 응답한 모델 이름)을 돌려준다."""
+    def parse(self, system: str, user: str, schema: type[T], timeout: float) -> tuple[T, str]:
+        """(파싱된 응답, 실제 응답한 모델 이름)을 돌려준다. timeout초 안에 끝나지 않으면 LlmTimeout."""
         ...
 
 
 class OpenAiLlm:
-    def __init__(self, api_key: str, model: str, timeout: int):
+    def __init__(self, api_key: str, model: str, max_retries: int):
         from openai import OpenAI
 
         if not api_key:
             raise LlmError("OPENAI_API_KEY가 설정되지 않았습니다")
         self.model = model
-        self._client = OpenAI(api_key=api_key, timeout=timeout, max_retries=2)
+        self._client = OpenAI(api_key=api_key, max_retries=max_retries)
 
-    def parse(self, system: str, user: str, schema: type[T]) -> tuple[T, str]:
+    def parse(self, system: str, user: str, schema: type[T], timeout: float) -> tuple[T, str]:
+        from openai import APITimeoutError
+
         t = time.perf_counter()
         try:
             res = self._client.chat.completions.parse(
                 model=self.model,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 response_format=schema,
+                timeout=timeout,
             )
+        except APITimeoutError as e:
+            raise LlmTimeout(f"LLM 응답 시간 초과 ({timeout:.0f}초)") from e
         except Exception as e:
             raise LlmError(f"LLM 호출 실패: {type(e).__name__}") from e
         msg = res.choices[0].message
@@ -61,5 +70,5 @@ def get_llm() -> Llm:
     global _llm
     if _llm is None:
         s = get_settings()
-        _llm = OpenAiLlm(s.openai_api_key, s.llm_model, s.llm_timeout_sec)
+        _llm = OpenAiLlm(s.openai_api_key, s.llm_model, s.llm_max_retries)
     return _llm
