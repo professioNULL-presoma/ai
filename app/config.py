@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     max_upload_mb: int = 20
     max_pages: int = 20
 
+    # LLM (OpenAI). 연구 비교를 위해 날짜가 붙은 스냅샷으로 고정
+    openai_api_key: str = ""
+    llm_model: str = "gpt-5.5-2026-04-23"
+    llm_timeout_sec: int = 180
+
     # S3
     aws_region: str = "ap-northeast-2"
     s3_bucket: str = ""
