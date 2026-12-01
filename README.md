@@ -266,6 +266,39 @@ pytest
 
 가상 계약서 2쪽 기준 약 17초.
 
+### `POST /review` 확인할 점 찾기
+
+`application/json`: `{ "pages": [...], "contract": {/extract 응답, 선택} }`
+
+응답 형식은 [harness/docs/findings.md](https://github.com/professioNULL-presoma/harness/blob/dev/docs/findings.md)를 따른다.
+
+```json
+{
+  "summary": "보증금 500만 원, 월세 45만 원, 기간은 24개월이에요. 중도 퇴실 시 … 확인해 보세요.",
+  "counts": { "CAUTION": 2, "CHECK": 10, "GOOD": 3 },
+  "findings": [
+    {
+      "id": "f1",
+      "category": "MUST_KNOW",
+      "risk_level": "CAUTION",
+      "topic": "EARLY_TERMINATION",
+      "title": "중도 퇴실하면 새 임차인과 중개수수료를 부담해야 해요",
+      "explanation": "…",
+      "actions": ["중도 퇴실 시 몇 개월 전에 알려야 하는지 정해 보세요."],
+      "evidence": [{ "page": 2, "clause_label": "특약 3항", "text": "3.계약기간 내 중도 퇴실 시 …", "bbox": [0.098, 0.23, 0.682, 0.244] }],
+      "question": "중도 퇴실이 필요할 때 새 임차인을 못 구하면 월세와 중개수수료는 어떻게 처리되나요?",
+      "law_refs": []
+    }
+  ],
+  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 2 }
+}
+```
+
+- `findings`는 위험도 순(CAUTION → CHECK → GOOD). `GOOD`은 `question`이 `null`, `actions`가 `[]`
+- 근거를 원문에서 하나도 확인하지 못한 지적은 결과에서 뺀다 (`MISSING`은 근거 없이도 남음)
+- `law_refs`는 법령 RAG(4주차) 전까지 `[]`
+- 가상 계약서 2쪽 기준 약 55초. `/ocr` → `/extract` → `/review` 합치면 1분 30초 정도라 backend는 비동기로 호출해야 한다
+
 ## 개발 규칙
 
 [harness/CONVENTION.md](https://github.com/professioNULL-presoma/harness/blob/main/CONVENTION.md)를 따릅니다.
