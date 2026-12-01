@@ -1,0 +1,8 @@
+timestamp,commit,file,pages,ref_chars,cer,cer_no_space,number_recall,seconds,det_model,rec_model,det_max_side,pdf_dpi,note
+2026-11-26T10:08:34,b120f0c,sample_contract.pdf,2,777,0.0476,0.0133,1.0000,18.5,PP-OCRv5_mobile_det,korean_PP-OCRv5_mobile_rec,1280,200,"기준선: 가상 PDF, mobile det, det 1280, 200dpi"
+2026-12-01T11:44:11,68bc0ab,sample_contract.pdf,2,777,0.0476,0.0133,1.0000,18.4,PP-OCRv5_mobile_det,korean_PP-OCRv5_mobile_rec,1280,200,엔진 비교: PP-OCRv5_mobile_det (깨끗한 PDF + 촬영본 흉내)
+2026-12-01T11:44:11,68bc0ab,sample_contract_photo_p1.jpg,1,480,0.0667,0.0106,1.0000,8.7,PP-OCRv5_mobile_det,korean_PP-OCRv5_mobile_rec,1280,200,엔진 비교: PP-OCRv5_mobile_det (깨끗한 PDF + 촬영본 흉내)
+2026-12-01T11:44:11,68bc0ab,sample_contract_photo_p2.jpg,1,297,0.1279,0.0000,1.0000,5.7,PP-OCRv5_mobile_det,korean_PP-OCRv5_mobile_rec,1280,200,엔진 비교: PP-OCRv5_mobile_det (깨끗한 PDF + 촬영본 흉내)
+2026-12-01T11:44:49,983d416,sample_contract.pdf,2,777,0.0502,0.0150,1.0000,276.1,PP-OCRv5_server_det,korean_PP-OCRv5_mobile_rec,1280,200,엔진 비교: PP-OCRv5_server_det (깨끗한 PDF + 촬영본 흉내)
+2026-12-01T11:44:49,983d416,sample_contract_photo_p1.jpg,1,480,0.1104,0.0133,1.0000,415.3,PP-OCRv5_server_det,korean_PP-OCRv5_mobile_rec,1280,200,엔진 비교: PP-OCRv5_server_det (깨끗한 PDF + 촬영본 흉내)
+2026-12-01T11:44:49,983d416,sample_contract_photo_p2.jpg,1,297,0.1414,0.0089,1.0000,185.1,PP-OCRv5_server_det,korean_PP-OCRv5_mobile_rec,1280,200,엔진 비교: PP-OCRv5_server_det (깨끗한 PDF + 촬영본 흉내)
