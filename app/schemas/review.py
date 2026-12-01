@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.common import DocumentPage, Evidence, LlmMeta
 from app.schemas.extract import ExtractResponse
@@ -15,6 +15,14 @@ Topic = Literal[
     "LANDLORD_IDENTITY", "MOVE_IN_REGISTRATION", "OTHER",
 ]
 RISK_ORDER: dict[str, int] = {"CAUTION": 0, "CHECK": 1, "GOOD": 2}
+
+# LLM이 질문을 비워 둔 CAUTION·CHECK 항목에 넣을 기본 질문용 주제 이름
+TOPIC_LABEL: dict[str, str] = {
+    "DEPOSIT": "보증금", "DEPOSIT_DEDUCTION": "보증금 공제", "RENT": "월세", "MAINTENANCE_FEE": "관리비",
+    "LEASE_TERM": "계약 기간", "EARLY_TERMINATION": "중도 퇴실", "RESTORATION": "원상복구", "REPAIR": "수리",
+    "BROKERAGE_FEE": "중개수수료", "USE_RESTRICTION": "생활 제한 조건", "PROPERTY_RIGHTS": "등기부 권리관계",
+    "LANDLORD_IDENTITY": "임대인 확인", "MOVE_IN_REGISTRATION": "전입신고·확정일자", "OTHER": "이 조건",
+}
 
 
 # ---------- 요청 ----------
@@ -42,7 +50,7 @@ class LlmFinding(BaseModel):
     explanation: str
     actions: list[str]
     evidence: list[LlmEvidence]
-    question: str | None
+    question: str = Field(description="CAUTION·CHECK는 집주인에게 물어볼 질문 한 문장, GOOD은 빈 문자열")
 
 
 class ReviewLlmOutput(BaseModel):
@@ -70,6 +78,16 @@ class Finding(BaseModel):
     evidence: list[Evidence]
     question: str | None = Field(description="집주인에게 물어볼 질문. GOOD은 null")
     law_refs: list[LawRef] = Field(description="법령 근거. RAG 붙기 전까지는 []")
+
+    @model_validator(mode="after")
+    def _question_rule(self) -> "Finding":
+        """Spring이 contract_questions에 저장할 수 있게, CAUTION·CHECK는 질문이 반드시 있어야 한다."""
+        if self.risk_level == "GOOD":
+            if self.question is not None:
+                raise ValueError("GOOD 항목은 question이 null이어야 합니다")
+        elif not (self.question and self.question.strip()):
+            raise ValueError(f"{self.risk_level} 항목은 question이 비어 있으면 안 됩니다")
+        return self
 
 
 class RiskCounts(BaseModel):

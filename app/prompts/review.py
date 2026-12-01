@@ -6,7 +6,9 @@
 
 import json
 
-PROMPT_VERSION = 2  # v2: 위험도 기준을 구체화 (v1은 일반 점검 사항까지 CAUTION으로 과하게 분류)
+PROMPT_VERSION = 3
+# v2: 위험도 기준을 구체화 (v1은 일반 점검 사항까지 CAUTION으로 과하게 분류)
+# v3: question을 항상 문자열로 받음 (GOOD은 빈 문자열). 근거 없는 지적은 MISSING만 허용한다고 명시
 
 SYSTEM = """\
 너는 원룸 임대차 계약을 앞둔 임차인(자취생·대학생·사회초년생)을 돕는 계약서 검토 도우미다.
@@ -54,7 +56,8 @@ topic
 - evidence: 근거가 된 계약서 문장. quote는 OCR 텍스트에서 그대로 복사한다(고쳐 쓰거나 요약하지 않는다).
   page는 그 문장이 있는 페이지, clause_label은 "제1조", "특약 3항"처럼 사람이 읽는 위치.
   MISSING이라 관련 문장이 아예 없으면 [].
-- question: CAUTION·CHECK는 반드시 집주인에게 물어볼 질문을 쓴다. GOOD은 null.
+- question: CAUTION·CHECK는 반드시 집주인에게 물어볼 질문 한 문장을 쓴다. GOOD은 빈 문자열("").
+- MUST_KNOW·DISCUSS 항목은 반드시 근거가 된 계약서 문장이 있어야 한다. 근거 문장이 없는 내용은 MISSING으로만 쓴다.
 
 ## 빠진 내용 점검
 계약서에 아래 내용이 없거나 불분명하면 MISSING 항목으로 만든다. 원룸 계약에서 분쟁이 잦은 것들이다.

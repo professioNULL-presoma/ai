@@ -3,7 +3,7 @@ import logging
 from app.prompts import review as prompt
 from app.schemas.common import DocumentPage, LlmMeta
 from app.schemas.extract import ExtractResponse
-from app.schemas.review import RISK_ORDER, Finding, ReviewLlmOutput, ReviewResponse, RiskCounts
+from app.schemas.review import RISK_ORDER, TOPIC_LABEL, Finding, ReviewLlmOutput, ReviewResponse, RiskCounts
 from app.services import evidence as ev
 from app.services.llm import Llm
 
@@ -15,6 +15,14 @@ def _contract_for_prompt(contract: ExtractResponse | None) -> dict | None:
     if contract is None:
         return None
     return contract.model_dump(mode="json", exclude={"evidence", "meta", "special_terms"})
+
+
+def _question(question: str, topic: str) -> str:
+    """CAUTION·CHECK는 질문이 꼭 있어야 한다. LLM이 비워 두면 주제에 맞는 기본 질문을 넣는다."""
+    if question.strip():
+        return question.strip()
+    logger.info("질문이 비어 있어 기본 질문으로 채움: topic=%s", topic)
+    return f"{TOPIC_LABEL.get(topic, '이 조건')} 관련해서 계약 전에 확인하고 싶은 부분이 있는데, 자세히 설명해 주실 수 있나요?"
 
 
 def review(
@@ -38,12 +46,12 @@ def review(
             else:
                 evidence.append(found)
 
-        # 원문 근거를 하나도 못 찾은 항목은 MISSING이 아니면 근거 없는 지적이라 뺀다
-        if f.evidence and not evidence and f.category != "MISSING":
-            logger.info("근거를 원문에서 찾지 못해 항목을 뺌: topic=%s", f.topic)
+        # 원문에서 확인된 근거가 없으면 MISSING(빠진 내용)만 남긴다. LLM이 처음부터 근거를 비운 경우도 포함
+        if not evidence and f.category != "MISSING":
+            logger.info("원문에서 확인된 근거가 없어 항목을 뺌: topic=%s", f.topic)
             continue
 
-        question = None if f.risk_level == "GOOD" else (f.question or None)
+        question = None if f.risk_level == "GOOD" else _question(f.question, f.topic)
         findings.append(Finding(
             id=f"f{len(findings) + 1}",
             category=f.category,

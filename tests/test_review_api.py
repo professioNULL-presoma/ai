@@ -55,3 +55,42 @@ def test_review_uses_review_time_limit_and_returns_504_on_timeout(llm_client, mo
     monkeypatch.setattr(llm_module, "_llm", Slow())
     res = client.post("/review", json={"pages": PAGES})
     assert res.status_code == 504
+
+
+# ---------- 리뷰 반영: 근거 없는 지적 제외, 주의·확인 질문 보장 ----------
+
+def test_non_missing_finding_with_no_evidence_from_llm_is_dropped(llm_client):
+    out = ReviewLlmOutput(summary="요약", findings=[
+        _finding(category="MUST_KNOW", risk_level="CAUTION", topic="RENT", evidence=[]),  # 처음부터 근거 없음
+        _finding(category="MISSING", risk_level="CHECK", topic="REPAIR", evidence=[]),
+    ])
+    body = llm_client({ReviewLlmOutput: out}).post("/review", json={"pages": PAGES}).json()
+    assert [f["topic"] for f in body["findings"]] == ["REPAIR"]
+    assert body["counts"] == {"CAUTION": 0, "CHECK": 1, "GOOD": 0}
+
+
+def test_blank_question_on_caution_or_check_is_filled(llm_client):
+    ev = [LlmEvidence(page=2, clause_label="특약 2항", quote="퇴실 시 청소비 15만원은 보증금에서 공제한다")]
+    out = ReviewLlmOutput(summary="요약", findings=[
+        _finding(risk_level="CAUTION", topic="DEPOSIT_DEDUCTION", evidence=ev, question="   "),
+        _finding(category="MISSING", risk_level="CHECK", topic="MAINTENANCE_FEE", evidence=[], question=""),
+    ])
+    body = llm_client({ReviewLlmOutput: out}).post("/review", json={"pages": PAGES}).json()
+    questions = [f["question"] for f in body["findings"]]
+    assert all(q and q.strip() for q in questions)
+    assert "보증금 공제" in questions[0] and "관리비" in questions[1]
+
+
+def test_finding_model_rejects_blank_question_for_caution():
+    import pytest
+    from pydantic import ValidationError
+
+    from app.schemas.review import Finding
+
+    base = dict(id="f1", category="MUST_KNOW", topic="RENT", title="t", explanation="e",
+                actions=[], evidence=[], law_refs=[])
+    with pytest.raises(ValidationError):
+        Finding(risk_level="CAUTION", question=" ", **base)
+    with pytest.raises(ValidationError):
+        Finding(risk_level="GOOD", question="질문?", **base)
+    assert Finding(risk_level="GOOD", question=None, **base).question is None

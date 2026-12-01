@@ -290,14 +290,15 @@ pytest
       "law_refs": []
     }
   ],
-  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 2 }
+  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 3 }
 }
 ```
 
 - `findings`는 위험도 순(CAUTION → CHECK → GOOD). `GOOD`은 `question`이 `null`, `actions`가 `[]`
-- 근거를 원문에서 하나도 확인하지 못한 지적은 결과에서 뺀다 (`MISSING`은 근거 없이도 남음)
+- 원문에서 확인된 근거가 없는 항목은 `MISSING`(빠진 내용)만 남기고 나머지는 뺀다
+- `CAUTION`·`CHECK`는 `question`이 항상 비어 있지 않다. LLM이 비워 두면 주제에 맞는 기본 질문을 넣는다 (응답 모델에서도 검증)
 - `law_refs`는 법령 RAG(4주차) 전까지 `[]`
-- 가상 계약서 2쪽 기준 약 55초. `/ocr` → `/extract` → `/review` 합치면 1분 30초 정도라 backend는 비동기로 호출해야 한다
+- 가상 계약서 2쪽 기준 약 55~70초. `/ocr` → `/extract` → `/review` 합치면 1분 30초 정도라 backend는 비동기로 호출해야 한다
 
 ## 개발 규칙
 
