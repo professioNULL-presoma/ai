@@ -39,3 +39,19 @@ def test_review_accepts_extract_result(llm_client):
     client = llm_client({ExtractLlmOutput: EXTRACT_OUT, ReviewLlmOutput: REVIEW_OUT})
     ext = client.post("/extract", json={"pages": PAGES}).json()
     assert client.post("/review", json={"pages": PAGES, "contract": ext}).status_code == 200
+
+
+def test_review_uses_review_time_limit_and_returns_504_on_timeout(llm_client, monkeypatch):
+    from app.services import llm as llm_module
+
+    client = llm_client({ReviewLlmOutput: REVIEW_OUT})
+    assert client.post("/review", json={"pages": PAGES}).status_code == 200
+    assert llm_module._llm.timeouts == [180]
+
+    class Slow:
+        def parse(self, system, user, schema, timeout):
+            raise llm_module.LlmTimeout(f"LLM 응답 시간 초과 ({timeout:.0f}초)")
+
+    monkeypatch.setattr(llm_module, "_llm", Slow())
+    res = client.post("/review", json={"pages": PAGES})
+    assert res.status_code == 504

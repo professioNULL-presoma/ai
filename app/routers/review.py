@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.config import get_settings
 from app.schemas.review import ReviewRequest, ReviewResponse
-from app.services.llm import LlmError, get_llm
+from app.services.llm import LlmError, LlmTimeout, get_llm
 from app.services.review import review
 
 router = APIRouter(tags=["analysis"])
@@ -19,7 +19,10 @@ router = APIRouter(tags=["analysis"])
     ),
 )
 def run_review(req: ReviewRequest) -> ReviewResponse:
+    s = get_settings()
     try:
-        return review(req.pages, req.contract, get_llm(), get_settings().llm_model)
+        return review(req.pages, req.contract, get_llm(), s.llm_model, s.llm_review_timeout_sec)
+    except LlmTimeout as e:
+        raise HTTPException(504, str(e)) from e
     except LlmError as e:
         raise HTTPException(502, str(e)) from e

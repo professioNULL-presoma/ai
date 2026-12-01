@@ -17,11 +17,14 @@ def _contract_for_prompt(contract: ExtractResponse | None) -> dict | None:
     return contract.model_dump(mode="json", exclude={"evidence", "meta", "special_terms"})
 
 
-def review(pages: list[DocumentPage], contract: ExtractResponse | None, llm: Llm, model_name: str) -> ReviewResponse:
+def review(
+    pages: list[DocumentPage], contract: ExtractResponse | None, llm: Llm, model_name: str, timeout: float
+) -> ReviewResponse:
     out, model_version = llm.parse(
         prompt.SYSTEM,
         prompt.user_message([(p.page, p.text) for p in pages], _contract_for_prompt(contract)),
         ReviewLlmOutput,
+        timeout=timeout,
     )
 
     findings: list[Finding] = []
