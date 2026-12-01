@@ -25,4 +25,13 @@ def download_from_s3(key: str) -> tuple[bytes, str | None]:
         raise StorageError(f"S3에 파일이 없습니다: {key}") from e
     except Exception as e:  # 권한·네트워크 오류
         raise StorageError(f"S3에서 파일을 받지 못했습니다: {key}") from e
-    return obj["Body"].read(), obj.get("ContentType")
+
+    # 응답을 받은 뒤 본문을 읽다가 끊기는 경우도 같은 오류(502)로 돌려준다
+    body = obj["Body"]
+    try:
+        data = body.read()
+    except Exception as e:
+        raise StorageError(f"S3 파일 본문을 읽지 못했습니다: {key}") from e
+    finally:
+        body.close()
+    return data, obj.get("ContentType")
