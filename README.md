@@ -200,23 +200,62 @@ pytest
 ```json
 {
   "lease_type": "MONTHLY_RENT",
+  "contract_kind": null,
   "property_type": "ONE_ROOM",
+  "property_address_masked": "부산광역시 금정구 가상로 123,101동 202호",
   "deposit_amount": 5000000,
+  "deposit_schedule": [],
   "monthly_rent_amount": 450000,
   "rent_payment_day": 25,
   "maintenance_fee_amount": 50000,
-  "maintenance_fee_details": { "included_items": [], "excluded_items": [], "calculation": "정액", "note": "포함 항목:별도 협의" },
+  "maintenance_fee_details": {
+    "included_items": [],
+    "excluded_items": [],
+    "calculation": "정액",
+    "note": "포함 항목:별도 협의"
+  },
+  "contract_signed_date": "2026-12-01",
+  "handover_date": "2027-01-01",
   "lease_start_date": "2027-01-01",
   "lease_end_date": "2028-12-31",
   "special_terms": [
-    { "label": "특약 2항", "text": "2.퇴실 시 청소비 15만원은 보증금에서 공제한다", "evidence": { "page": 2, "clause_label": "특약 2항", "text": "…", "bbox": [0.1, 0.2, 0.45, 0.21] } }
+    {
+      "label": "특약 2항",
+      "text": "2.퇴실 시 청소비 15만원은 보증금에서 공제한다",
+      "evidence": {
+        "page": 2,
+        "clause_label": "특약 2항",
+        "text": "2.퇴실 시 청소비 15만원은 보증금에서 공제한다",
+        "bbox": [0.099, 0.202, 0.448, 0.213]
+      }
+    }
   ],
   "evidence": [
-    { "field": "deposit_amount", "page": 1, "clause_label": "제1조", "text": "제1조(보증금과 차임)보증금 금 오백만원정(W5,000,000)", "bbox": [0.097, 0.296, 0.537, 0.313] }
+    {
+      "field": "deposit_amount",
+      "page": 1,
+      "clause_label": "제1조",
+      "text": "제1조(보증금과 차임)보증금 금 오백만원정(W5,000,000)",
+      "bbox": [0.097, 0.296, 0.537, 0.312]
+    },
+    {
+      "field": "lease_end_date",
+      "page": 1,
+      "clause_label": "제2조",
+      "text": "임대차 기간은 인도일로부터 2028년 12월 31일까지(24개월)로 한다.",
+      "bbox": [0.102, 0.415, 0.592, 0.428]
+    }
   ],
-  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 1, "extraction_version": 1 }
+  "meta": {
+    "model_name": "gpt-5.5-2026-04-23",
+    "model_version": "gpt-5.5-2026-04-23",
+    "prompt_version": 1,
+    "extraction_version": 1
+  }
 }
 ```
+
+모든 키는 항상 들어 있다 (값이 없으면 `null`·`[]`). 이 응답을 그대로 `/review`의 `contract`에 넣는다 (키를 빼면 `422`).
 
 코드값: `lease_type` MONTHLY_RENT / JEONSE / OTHER, `contract_kind` NEW / RENEWAL / OTHER, `property_type` ONE_ROOM / OFFICETEL / APARTMENT / VILLA / HOUSE / OTHER, `deposit_schedule[].kind` CONTRACT / INTERIM / BALANCE / OTHER
 
