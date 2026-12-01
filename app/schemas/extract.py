@@ -89,8 +89,8 @@ class MaintenanceFeeDetails(BaseModel):
 
 class SpecialTerm(BaseModel):
     label: str | None
-    text: str = Field(description="특약 문장. 원문에서 찾았으면 원문 그대로")
-    evidence: Evidence | None = Field(description="원문에서 찾은 특약 문장과 위치. 못 찾으면 null")
+    text: str = Field(description="특약 문장 (OCR 원문 그대로)")
+    evidence: Evidence = Field(description="원문에서 찾은 특약 문장과 위치. 원문에서 확인된 특약만 담는다")
 
 
 class FieldEvidence(Evidence):

@@ -35,13 +35,38 @@ def test_llm_error_returns_502(llm_client, monkeypatch):
     client = llm_client({})
 
     class Broken:
-        def parse(self, *a):
-            raise llm_module.LlmError("LLM 호출 실패: Timeout")
+        def parse(self, *a, **kw):
+            raise llm_module.LlmError("LLM 호출 실패: RateLimitError")
 
     monkeypatch.setattr(llm_module, "_llm", Broken())
     res = client.post("/extract", json={"pages": PAGES})
-    assert res.status_code == 502 and "Timeout" in res.json()["detail"]
+    assert res.status_code == 502 and "RateLimitError" in res.json()["detail"]
+
+
+def test_llm_timeout_returns_504_and_uses_extract_limit(llm_client, monkeypatch):
+    client = llm_client({})
+    seen = []
+
+    class Slow:
+        def parse(self, system, user, schema, timeout):
+            seen.append(timeout)
+            raise llm_module.LlmTimeout(f"LLM 응답 시간 초과 ({timeout:.0f}초)")
+
+    monkeypatch.setattr(llm_module, "_llm", Slow())
+    res = client.post("/extract", json={"pages": PAGES})
+    assert res.status_code == 504 and "시간 초과" in res.json()["detail"]
+    assert seen == [90]
 
 
 def test_empty_pages_rejected(llm_client):
     assert llm_client({}).post("/extract", json={"pages": []}).status_code == 422
+
+
+def test_special_terms_only_keep_sentences_found_in_ocr(llm_client):
+    out = EXTRACT_OUT.model_copy(update={"special_terms": [
+        SpecialTermOut(label="특약 2항", page=2, text="퇴실 시 청소비 15만원은 보증금에서 공제한다."),
+        SpecialTermOut(label="특약 9항", page=2, text="임대인은 퇴실 당일 보증금 전액을 즉시 반환한다."),  # 원문에 없음
+    ]})
+    body = llm_client({ExtractLlmOutput: out}).post("/extract", json={"pages": PAGES}).json()
+    assert [t["label"] for t in body["special_terms"]] == ["특약 2항"]
+    assert all(t["evidence"] is not None for t in body["special_terms"])

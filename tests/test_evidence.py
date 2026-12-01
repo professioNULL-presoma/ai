@@ -43,3 +43,39 @@ def test_text_only_pages_have_no_bbox():
     pages = [DocumentPage(page=1, text="반려동물은 키울 수 없다.")]
     ev = locate("반려동물은 키울 수 없다", 1, "특약 5항", pages)
     assert ev.text == "반려동물은 키울 수 없다." and ev.bbox is None
+
+
+# ---------- 리뷰 반영: 페이지 힌트가 틀려도 정확한 문장 우선, 숫자 다른 유사 문장 제외 ----------
+
+FEE_PAGES = [
+    DocumentPage(page=1, text="퇴실 시 청소비 15만원은 보증금에서 공제한다.", lines=[
+        OcrLine(text="퇴실 시 청소비 15만원은 보증금에서 공제한다.", confidence=0.99, bbox=[0, 0, 10, 10]),
+    ]),
+    DocumentPage(page=2, text="퇴실 시 청소비 5만원은 보증금에서 공제한다.", lines=[
+        OcrLine(text="퇴실 시 청소비 5만원은 보증금에서 공제한다.", confidence=0.99, bbox=[0, 0, 10, 10]),
+    ]),
+]
+
+
+def test_exact_match_on_other_page_beats_similar_line_on_hint_page():
+    ev = locate("퇴실 시 청소비 5만원은 보증금에서 공제한다.", 1, None, FEE_PAGES)  # 힌트는 틀린 1쪽
+    assert ev.page == 2 and "5만원" in ev.text and "15만원" not in ev.text
+
+
+def test_similar_line_with_different_number_is_rejected():
+    only_page1 = FEE_PAGES[:1]
+    assert locate("퇴실 시 청소비 5만원은 보증금에서 공제한다.", 1, None, only_page1) is None
+
+
+def test_similar_line_with_same_numbers_is_accepted():
+    # ₩→W 같은 OCR 오타는 숫자가 같으니 근거로 인정
+    ev = locate("보증금 금 오백만원정 (₩5,000,000)", 1, None, PAGES)
+    assert ev is not None and ev.page == 1
+
+
+def test_quote_number_missing_from_line_is_rejected_even_if_line_has_more():
+    pages = [DocumentPage(page=1, text="x", lines=[
+        OcrLine(text="제2조 계약기간은 2027년 1월 1일부터 2028년 12월 31일까지로 한다.", confidence=0.99, bbox=[0, 0, 1, 1]),
+    ])]
+    # 2029년은 원문에 없는 날짜 → 비슷해도 근거 아님
+    assert locate("계약기간은 2027년 1월 1일부터 2029년 12월 31일까지로 한다.", 1, None, pages) is None

@@ -31,11 +31,12 @@ def _positive(n: int | None) -> int | None:
     return n if n is not None and n >= 0 else None
 
 
-def extract(pages: list[DocumentPage], llm: Llm, model_name: str) -> ExtractResponse:
+def extract(pages: list[DocumentPage], llm: Llm, model_name: str, timeout: float) -> ExtractResponse:
     out, model_version = llm.parse(
         prompt.SYSTEM,
         prompt.user_message([(p.page, p.text) for p in pages]),
         ExtractLlmOutput,
+        timeout=timeout,
     )
 
     evidence: list[FieldEvidence] = []
@@ -47,13 +48,17 @@ def extract(pages: list[DocumentPage], llm: Llm, model_name: str) -> ExtractResp
             continue
         evidence.append(FieldEvidence(field=q.field, **found.model_dump()))
 
+    # 특약은 Spring이 원문으로 저장하므로 OCR에서 확인된 문장만 담는다
     special_terms = []
     for t in out.special_terms:
         found = ev.locate(t.text, t.page, t.label, pages)
-        special_terms.append(SpecialTerm(label=t.label, text=found.text if found else t.text, evidence=found))
+        if found is None:
+            dropped += 1
+            continue
+        special_terms.append(SpecialTerm(label=t.label, text=found.text, evidence=found))
 
     if dropped:
-        logger.info("원문에서 찾지 못한 근거 %d개를 버림", dropped)
+        logger.info("원문에서 찾지 못한 근거·특약 %d개를 버림", dropped)
 
     fee = out.maintenance_fee_details
     rent_day = out.rent_payment_day if out.rent_payment_day and 1 <= out.rent_payment_day <= 31 else None
