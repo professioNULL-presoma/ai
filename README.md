@@ -183,6 +183,45 @@ pytest
 
 업로드된 파일은 디스크에 저장하지 않고 메모리에서만 처리한다.
 
+### 분석 공통 (`/extract`, `/review`)
+
+- LLM: OpenAI `gpt-5.5-2026-04-23` (`.env`의 `LLM_MODEL`). 연구 비교를 위해 날짜가 붙은 스냅샷으로 고정
+- 입력 `pages`: `/ocr` 응답의 `pages`를 그대로 넣는다. `lines`·`width`·`height`가 있으면 원문 근거에 위치(`bbox`, 0~1 비율)가 붙고, `text`만 있어도 동작한다
+- **원문 근거 검증**: LLM이 인용한 문장을 OCR 결과에서 다시 찾아 실제 원문·페이지·위치로 바꾼다. 원문에서 찾지 못한 인용은 버린다
+- 응답 `meta`의 `model_name`, `model_version`, `prompt_version`은 DB에 그대로 저장한다 (프롬프트를 바꾸면 버전을 올림)
+- LLM 호출 실패는 `502`. 계약서 내용은 로그에 남기지 않고 토큰 수·시간만 남긴다
+
+### `POST /extract` 계약 조건 정리
+
+`application/json`: `{ "pages": [...] }`
+
+응답 필드는 ERD `contract_details` 컬럼과 같다. 판독하지 못한 항목은 `null`, 금액은 원 단위, 날짜는 `YYYY-MM-DD`.
+
+```json
+{
+  "lease_type": "MONTHLY_RENT",
+  "property_type": "ONE_ROOM",
+  "deposit_amount": 5000000,
+  "monthly_rent_amount": 450000,
+  "rent_payment_day": 25,
+  "maintenance_fee_amount": 50000,
+  "maintenance_fee_details": { "included_items": [], "excluded_items": [], "calculation": "정액", "note": "포함 항목:별도 협의" },
+  "lease_start_date": "2027-01-01",
+  "lease_end_date": "2028-12-31",
+  "special_terms": [
+    { "label": "특약 2항", "text": "2.퇴실 시 청소비 15만원은 보증금에서 공제한다", "evidence": { "page": 2, "clause_label": "특약 2항", "text": "…", "bbox": [0.1, 0.2, 0.45, 0.21] } }
+  ],
+  "evidence": [
+    { "field": "deposit_amount", "page": 1, "clause_label": "제1조", "text": "제1조(보증금과 차임)보증금 금 오백만원정(W5,000,000)", "bbox": [0.097, 0.296, 0.537, 0.313] }
+  ],
+  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 1, "extraction_version": 1 }
+}
+```
+
+코드값: `lease_type` MONTHLY_RENT / JEONSE / OTHER, `contract_kind` NEW / RENEWAL / OTHER, `property_type` ONE_ROOM / OFFICETEL / APARTMENT / VILLA / HOUSE / OTHER, `deposit_schedule[].kind` CONTRACT / INTERIM / BALANCE / OTHER
+
+가상 계약서 2쪽 기준 약 17초.
+
 ## 개발 규칙
 
 [harness/CONVENTION.md](https://github.com/professioNULL-presoma/harness/blob/main/CONVENTION.md)를 따릅니다.

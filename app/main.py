@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.config import get_settings
-from app.routers import health, ocr
+from app.routers import extract, health, ocr
 
 settings = get_settings()
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -27,3 +27,4 @@ app = FastAPI(
 )
 app.include_router(health.router)
 app.include_router(ocr.router)
+app.include_router(extract.router)
