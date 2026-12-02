@@ -266,6 +266,41 @@ pytest
 
 가상 계약서 2쪽 기준 약 17초.
 
+### `POST /review` 확인할 점 찾기
+
+`application/json`: `{ "pages": [...], "contract": {/extract 응답, 선택} }`
+
+응답 형식은 [harness/docs/findings.md](https://github.com/professioNULL-presoma/harness/blob/dev/docs/findings.md)를 따른다.
+
+```json
+{
+  "summary": "보증금 500만 원, 월세 45만 원, 관리비 5만 원, 계약 기간 2027년 1월 1일~2028년 12월 31일인 계약이에요. 주의할 점 2개, 확인할 점 10개를 찾았어요. 특히 보증금 공제, 중도 퇴실 조건은 계약 전에 꼭 확인해 보세요. 계약서에 빠진 내용 5개도 집주인과 정해 두면 좋아요.",
+  "counts": { "CAUTION": 2, "CHECK": 10, "GOOD": 3 },
+  "findings": [
+    {
+      "id": "f1",
+      "category": "MUST_KNOW",
+      "risk_level": "CAUTION",
+      "topic": "EARLY_TERMINATION",
+      "title": "중도 퇴실하면 새 임차인과 중개수수료를 부담해야 해요",
+      "explanation": "…",
+      "actions": ["중도 퇴실 시 몇 개월 전에 알려야 하는지 정해 보세요."],
+      "evidence": [{ "page": 2, "clause_label": "특약 3항", "text": "3.계약기간 내 중도 퇴실 시 …", "bbox": [0.098, 0.23, 0.682, 0.244] }],
+      "question": "중도 퇴실이 필요할 때 새 임차인을 못 구하면 월세와 중개수수료는 어떻게 처리되나요?",
+      "law_refs": []
+    }
+  ],
+  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 4 }
+}
+```
+
+- `findings`는 위험도 순(CAUTION → CHECK → GOOD). `GOOD`은 `question`이 `null`, `actions`가 `[]`
+- 원문에서 확인된 근거가 없는 항목은 `MISSING`(빠진 내용)만 남기고 나머지는 뺀다
+- `CAUTION`·`CHECK`는 `question`이 항상 비어 있지 않다. LLM이 비워 두면 주제에 맞는 기본 질문을 넣는다 (응답 모델에서도 검증)
+- `summary`는 LLM이 쓰지 않고 서버가 만든다. 검증된 계약 조건(`contract`, 즉 /extract 응답의 null 아닌 금액·기간)과 최종 `findings`의 개수·주의 주제만 쓴다. 그래서 findings에서 빠진 주장(예: 근거 없는 "월세 50만 원")은 요약에도 나오지 않는다. `contract`를 안 넣으면 조건 문장 없이 findings만으로 만든다
+- `law_refs`는 법령 RAG(4주차) 전까지 `[]`
+- 가상 계약서 2쪽 기준 약 55~70초. `/ocr` → `/extract` → `/review` 합치면 1분 30초 정도라 backend는 비동기로 호출해야 한다
+
 ## 개발 규칙
 
 [harness/CONVENTION.md](https://github.com/professioNULL-presoma/harness/blob/main/CONVENTION.md)를 따릅니다.
