@@ -274,7 +274,7 @@ pytest
 
 ```json
 {
-  "summary": "보증금 500만 원, 월세 45만 원, 기간은 24개월이에요. 중도 퇴실 시 … 확인해 보세요.",
+  "summary": "보증금 500만 원, 월세 45만 원, 관리비 5만 원, 계약 기간 2027년 1월 1일~2028년 12월 31일인 계약이에요. 주의할 점 2개, 확인할 점 10개를 찾았어요. 특히 보증금 공제, 중도 퇴실 조건은 계약 전에 꼭 확인해 보세요. 계약서에 빠진 내용 5개도 집주인과 정해 두면 좋아요.",
   "counts": { "CAUTION": 2, "CHECK": 10, "GOOD": 3 },
   "findings": [
     {
@@ -290,13 +290,14 @@ pytest
       "law_refs": []
     }
   ],
-  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 3 }
+  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 4 }
 }
 ```
 
 - `findings`는 위험도 순(CAUTION → CHECK → GOOD). `GOOD`은 `question`이 `null`, `actions`가 `[]`
 - 원문에서 확인된 근거가 없는 항목은 `MISSING`(빠진 내용)만 남기고 나머지는 뺀다
 - `CAUTION`·`CHECK`는 `question`이 항상 비어 있지 않다. LLM이 비워 두면 주제에 맞는 기본 질문을 넣는다 (응답 모델에서도 검증)
+- `summary`는 LLM이 쓰지 않고 서버가 만든다. 검증된 계약 조건(`contract`, 즉 /extract 응답의 null 아닌 금액·기간)과 최종 `findings`의 개수·주의 주제만 쓴다. 그래서 findings에서 빠진 주장(예: 근거 없는 "월세 50만 원")은 요약에도 나오지 않는다. `contract`를 안 넣으면 조건 문장 없이 findings만으로 만든다
 - `law_refs`는 법령 RAG(4주차) 전까지 `[]`
 - 가상 계약서 2쪽 기준 약 55~70초. `/ocr` → `/extract` → `/review` 합치면 1분 30초 정도라 backend는 비동기로 호출해야 한다
 

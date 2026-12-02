@@ -54,8 +54,7 @@ class LlmFinding(BaseModel):
 
 
 class ReviewLlmOutput(BaseModel):
-    summary: str
-    findings: list[LlmFinding]
+    findings: list[LlmFinding]  # summary는 서버가 검증된 조건과 최종 findings로 만든다
 
 
 # ---------- 응답 ----------
@@ -97,7 +96,7 @@ class RiskCounts(BaseModel):
 
 
 class ReviewResponse(BaseModel):
-    summary: str
+    summary: str = Field(description="검증된 계약 조건(contract)과 최종 findings로만 서버가 만든 요약")
     counts: RiskCounts
     findings: list[Finding] = Field(description="위험도 순(CAUTION → CHECK → GOOD)")
     meta: LlmMeta
