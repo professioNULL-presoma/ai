@@ -183,6 +183,89 @@ pytest
 
 업로드된 파일은 디스크에 저장하지 않고 메모리에서만 처리한다.
 
+### 분석 공통 (`/extract`, `/review`)
+
+- LLM: OpenAI `gpt-5.5-2026-04-23` (`.env`의 `LLM_MODEL`). 연구 비교를 위해 날짜가 붙은 스냅샷으로 고정
+- 입력 `pages`: `/ocr` 응답의 `pages`를 그대로 넣는다. `lines`·`width`·`height`가 있으면 원문 근거에 위치(`bbox`, 0~1 비율)가 붙고, `text`만 있어도 동작한다
+- **원문 근거 검증**: LLM이 인용한 문장을 OCR 결과에서 다시 찾아 실제 원문·페이지·위치로 바꾼다. 원문에서 찾지 못한 인용은 버린다
+- 응답 `meta`의 `model_name`, `model_version`, `prompt_version`은 DB에 그대로 저장한다 (프롬프트를 바꾸면 버전을 올림)
+- **오류**: 시간 초과 `504`, 그 밖의 LLM 호출 실패 `502` (`detail`에 사유). 계약서 내용은 로그에 남기지 않고 토큰 수·시간만 남긴다
+- **제한 시간·재시도**: 단계별 제한 시간 `/extract` 90초, `/review` 180초 (`LLM_EXTRACT_TIMEOUT_SEC`, `LLM_REVIEW_TIMEOUT_SEC`). ai는 재시도하지 않고(`LLM_MAX_RETRIES=0`) backend가 재시도를 맡는다
+- **근거 찾는 순서**: 모든 페이지에서 정확히 일치하는 문장을 먼저 찾되, 숫자 중간에서 시작하거나 끝나는 일치는 버린다. 없으면 비슷한 한 줄을 쓰는데, 인용문의 숫자와 단위(만·천·원·년·월·일 등)가 그 줄에 모두 있을 때만 인정 (예: "5만원" 인용에 "15만원"·"5천원" 줄은 안 붙음)
+- **뜻이 다른 문장은 근거가 아님**: 숫자 사이의 점은 지우지 않아 "1.5만원"≠"15만원", "2027.1.12"≠"2027.11.2". 정확히 일치해도 바로 뒤에 부정("하지 않는다", "수 없다")이 이어지면 버리고, 비슷한 줄은 부정 표현(않·없·못·아니·불가)과 당사자(임차인·임대인 등)가 같아야 인정. 띄어쓰기·천 단위 쉼표만 다른 인용은 그대로 인정
+
+### `POST /extract` 계약 조건 정리
+
+`application/json`: `{ "pages": [...] }`
+
+응답 필드는 ERD `contract_details` 컬럼과 같다. 판독하지 못한 항목은 `null`, 금액은 원 단위, 날짜는 `YYYY-MM-DD`.
+
+**값과 근거 일치 확인**: 금액(`deposit_amount`, `monthly_rent_amount`, `maintenance_fee_amount`, `deposit_schedule[].amount`), 날짜(`*_date`, `deposit_schedule[].due_date`), 지급일(`rent_payment_day`)은 같은 항목의 원문 근거에 그 값이 실제로 적혀 있을 때만 돌려주고, 확인할 수 없으면 `null`이다 (예: 원문 "월세 5만원"인데 LLM이 500000을 내면 `null`). 한글 금액("오백만원정"), 만·억 단위, 쉼표, 여러 날짜 표기를 읽는다. 값을 뒷받침하지 못한 근거는 `evidence`에서 빠진다. "인도일로부터"로 적힌 시작일은 인도일 근거로 확인한다.
+
+```json
+{
+  "lease_type": "MONTHLY_RENT",
+  "contract_kind": null,
+  "property_type": "ONE_ROOM",
+  "property_address_masked": "부산광역시 금정구 가상로 123,101동 202호",
+  "deposit_amount": 5000000,
+  "deposit_schedule": [],
+  "monthly_rent_amount": 450000,
+  "rent_payment_day": 25,
+  "maintenance_fee_amount": 50000,
+  "maintenance_fee_details": {
+    "included_items": [],
+    "excluded_items": [],
+    "calculation": "정액",
+    "note": "포함 항목:별도 협의"
+  },
+  "contract_signed_date": "2026-12-01",
+  "handover_date": "2027-01-01",
+  "lease_start_date": "2027-01-01",
+  "lease_end_date": "2028-12-31",
+  "special_terms": [
+    {
+      "label": "특약 2항",
+      "text": "2.퇴실 시 청소비 15만원은 보증금에서 공제한다",
+      "evidence": {
+        "page": 2,
+        "clause_label": "특약 2항",
+        "text": "2.퇴실 시 청소비 15만원은 보증금에서 공제한다",
+        "bbox": [0.099, 0.202, 0.448, 0.213]
+      }
+    }
+  ],
+  "evidence": [
+    {
+      "field": "deposit_amount",
+      "page": 1,
+      "clause_label": "제1조",
+      "text": "제1조(보증금과 차임)보증금 금 오백만원정(W5,000,000)",
+      "bbox": [0.097, 0.296, 0.537, 0.312]
+    },
+    {
+      "field": "lease_end_date",
+      "page": 1,
+      "clause_label": "제2조",
+      "text": "임대차 기간은 인도일로부터 2028년 12월 31일까지(24개월)로 한다.",
+      "bbox": [0.102, 0.415, 0.592, 0.428]
+    }
+  ],
+  "meta": {
+    "model_name": "gpt-5.5-2026-04-23",
+    "model_version": "gpt-5.5-2026-04-23",
+    "prompt_version": 2,
+    "extraction_version": 2
+  }
+}
+```
+
+모든 키는 항상 들어 있다 (값이 없으면 `null`·`[]`). `special_terms`에는 OCR 원문에서 확인된 특약만 담기므로 `evidence`가 항상 있다. 이 응답을 그대로 `/review`의 `contract`에 넣는다 (키를 빼면 `422`).
+
+코드값: `lease_type` MONTHLY_RENT / JEONSE / OTHER, `contract_kind` NEW / RENEWAL / OTHER, `property_type` ONE_ROOM / OFFICETEL / APARTMENT / VILLA / HOUSE / OTHER, `deposit_schedule[].kind` CONTRACT / INTERIM / BALANCE / OTHER
+
+가상 계약서 2쪽 기준 약 17초.
+
 ## 개발 규칙
 
 [harness/CONVENTION.md](https://github.com/professioNULL-presoma/harness/blob/main/CONVENTION.md)를 따릅니다.
