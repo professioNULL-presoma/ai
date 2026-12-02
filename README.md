@@ -192,12 +192,15 @@ pytest
 - **오류**: 시간 초과 `504`, 그 밖의 LLM 호출 실패 `502` (`detail`에 사유). 계약서 내용은 로그에 남기지 않고 토큰 수·시간만 남긴다
 - **제한 시간·재시도**: 단계별 제한 시간 `/extract` 90초, `/review` 180초 (`LLM_EXTRACT_TIMEOUT_SEC`, `LLM_REVIEW_TIMEOUT_SEC`). ai는 재시도하지 않고(`LLM_MAX_RETRIES=0`) backend가 재시도를 맡는다
 - **근거 찾는 순서**: 모든 페이지에서 정확히 일치하는 문장을 먼저 찾되, 숫자 중간에서 시작하거나 끝나는 일치는 버린다. 없으면 비슷한 한 줄을 쓰는데, 인용문의 숫자와 단위(만·천·원·년·월·일 등)가 그 줄에 모두 있을 때만 인정 (예: "5만원" 인용에 "15만원"·"5천원" 줄은 안 붙음)
+- **뜻이 다른 문장은 근거가 아님**: 숫자 사이의 점은 지우지 않아 "1.5만원"≠"15만원", "2027.1.12"≠"2027.11.2". 정확히 일치해도 바로 뒤에 부정("하지 않는다", "수 없다")이 이어지면 버리고, 비슷한 줄은 부정 표현(않·없·못·아니·불가)과 당사자(임차인·임대인 등)가 같아야 인정. 띄어쓰기·천 단위 쉼표만 다른 인용은 그대로 인정
 
 ### `POST /extract` 계약 조건 정리
 
 `application/json`: `{ "pages": [...] }`
 
 응답 필드는 ERD `contract_details` 컬럼과 같다. 판독하지 못한 항목은 `null`, 금액은 원 단위, 날짜는 `YYYY-MM-DD`.
+
+**값과 근거 일치 확인**: 금액(`deposit_amount`, `monthly_rent_amount`, `maintenance_fee_amount`, `deposit_schedule[].amount`), 날짜(`*_date`, `deposit_schedule[].due_date`), 지급일(`rent_payment_day`)은 같은 항목의 원문 근거에 그 값이 실제로 적혀 있을 때만 돌려주고, 확인할 수 없으면 `null`이다 (예: 원문 "월세 5만원"인데 LLM이 500000을 내면 `null`). 한글 금액("오백만원정"), 만·억 단위, 쉼표, 여러 날짜 표기를 읽는다. 값을 뒷받침하지 못한 근거는 `evidence`에서 빠진다. "인도일로부터"로 적힌 시작일은 인도일 근거로 확인한다.
 
 ```json
 {
@@ -251,8 +254,8 @@ pytest
   "meta": {
     "model_name": "gpt-5.5-2026-04-23",
     "model_version": "gpt-5.5-2026-04-23",
-    "prompt_version": 1,
-    "extraction_version": 1
+    "prompt_version": 2,
+    "extraction_version": 2
   }
 }
 ```
