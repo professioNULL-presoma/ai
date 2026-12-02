@@ -1,3 +1,5 @@
+import pytest
+
 from app.schemas.common import DocumentPage
 from app.schemas.ocr import OcrLine
 from app.services.evidence import locate
@@ -119,3 +121,51 @@ def test_comma_inside_number_still_counts_as_mid_number():
     pages = [DocumentPage(page=1, text="x", lines=[OcrLine(text="보증금 1,500만원", confidence=0.99, bbox=[0, 0, 1, 1])])]
     assert locate("500만원", 1, None, pages) is None
     assert locate("1,500만원", 1, None, pages) is not None
+
+
+# ---------- 리뷰 반영 3: 글자는 비슷해도 뜻이 다르면 근거 아님 ----------
+
+def _one_line(text: str) -> list[DocumentPage]:
+    return [DocumentPage(page=1, text=text, lines=[OcrLine(text=text, confidence=0.99, bbox=[0, 0, 1, 1])])]
+
+
+@pytest.mark.parametrize("quote, original", [
+    ("퇴실 시 청소비 1.5만원은 보증금에서 공제한다.", "퇴실 시 청소비 15만원은 보증금에서 공제한다."),
+    ("퇴실 시 청소비 15만원은 보증금에서 공제한다.", "퇴실 시 청소비 1.5만원은 보증금에서 공제한다."),
+    ("잔금은 2027.1.12에 지급한다.", "잔금은 2027.11.2에 지급한다."),
+    ("잔금은 2027.11.2에 지급한다.", "잔금은 2027.1.12에 지급한다."),
+    ("퇴실 시 청소비 5만원은 보증금에서 공제한다.", "퇴실 시 청소비 5만원은 보증금에서 공제하지 않는다."),
+    ("퇴실 시 청소비 5만원은 보증금에서 공제하지 않는다.", "퇴실 시 청소비 5만원은 보증금에서 공제한다."),
+    ("퇴실 시 청소비 5만원은 보증금에서 공제", "퇴실 시 청소비 5만원은 보증금에서 공제하지 않는다."),  # 잘린 인용 뒤에 부정
+    ("반려동물은 키울 수", "반려동물은 키울 수 없다."),
+    ("도배·장판 교체 비용은 임차인 부담으로 한다.", "도배·장판 교체 비용은 임대인 부담으로 한다."),
+    ("도배·장판 교체 비용은 임대인 부담으로 한다.", "도배·장판 교체 비용은 임차인 부담으로 한다."),
+])
+def test_quote_with_different_meaning_is_rejected(quote, original):
+    assert locate(quote, 1, None, _one_line(original)) is None
+
+
+@pytest.mark.parametrize("quote, original", [
+    ("보증금 1500만원", "보증금 1,500만원"),  # 천 단위 쉼표만 다름
+    ("보증금 1,500만원", "보증금 1500만원"),
+    ("보증금 금 5,000,000원정", "보증금 금 5000000원정"),
+    ("잔금은 2027.1.12에 지급한다", "잔금은 2027. 1. 12.에 지급한다."),  # 띄어쓰기·마침표만 다름
+    ("청소비 1.5만원은 보증금에서 공제한다.", "청소비 1.5 만원은 보증금에서 공제한다."),
+    ("도배 비용은 임차인 부담으로 한다", "도배 비용은 임차인  부담으로 한다."),
+    ("반려동물은 키울 수 없다", "반려동물은 키울 수 없다."),
+    ("계약기간은 2027년 1월 1일부터 2028년 12월 31일까지", "제2조 계약기간은 2027년 1월 1일부터 2028년 12월 31일까지로 한다."),
+])
+def test_quote_differing_only_in_spacing_or_thousands_comma_is_accepted(quote, original):
+    ev = locate(quote, 1, None, _one_line(original))
+    assert ev is not None and ev.text == original
+
+
+def test_similar_line_with_typo_but_same_meaning_is_accepted():
+    # OCR 오타(훼손 → 웨손)는 뜻 표현이 같으니 비슷한 줄로 인정
+    ev = locate("임차인의 과실로 훼손된 부분은 임차인이 수리한다.", 1, None, _one_line("임차인의 과실로 웨손된 부분은 임차인이 수리한다."))
+    assert ev is not None
+
+
+def test_similar_line_with_opposite_negation_is_rejected_even_with_typo():
+    original = "임차인의 과실로 웨손된 부분은 임차인이 수리하지 않는다."
+    assert locate("임차인의 과실로 훼손된 부분은 임차인이 수리한다.", 1, None, _one_line(original)) is None
