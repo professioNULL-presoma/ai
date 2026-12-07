@@ -6,3 +6,8 @@ timestamp,commit,file,pages,ref_chars,cer,cer_no_space,number_recall,seconds,det
 2026-12-01T11:44:49,983d416,sample_contract.pdf,2,777,0.0502,0.0150,1.0000,276.1,PP-OCRv5_server_det,korean_PP-OCRv5_mobile_rec,1280,200,엔진 비교: PP-OCRv5_server_det (깨끗한 PDF + 촬영본 흉내)
 2026-12-01T11:44:49,983d416,sample_contract_photo_p1.jpg,1,480,0.1104,0.0133,1.0000,415.3,PP-OCRv5_server_det,korean_PP-OCRv5_mobile_rec,1280,200,엔진 비교: PP-OCRv5_server_det (깨끗한 PDF + 촬영본 흉내)
 2026-12-01T11:44:49,983d416,sample_contract_photo_p2.jpg,1,297,0.1414,0.0089,1.0000,185.1,PP-OCRv5_server_det,korean_PP-OCRv5_mobile_rec,1280,200,엔진 비교: PP-OCRv5_server_det (깨끗한 PDF + 촬영본 흉내)
+2026-12-03T16:42:03,json,jipsa-synthetic-lease-2026-11-25.gt.txt,1,387,0.0465,0.0000,1.0000,,PP-OCRv5_mobile_det,korean_PP-OCRv5_mobile_rec,1280,200,"표 형식 가상 계약서(팀 공유 샘플), mobile"
+2026-12-03T17:34:47,8edc47a,jipsa-synthetic-lease-2026-11-25.pdf,1,387,0.0465,0.0000,1.0000,8.8,PP-OCRv5_mobile_det,korean_PP-OCRv5_mobile_rec,1280,200,paddlepaddle 3.2.0 (3.3.1 서버 CPU 추론 오류로 다운그레이드)
+2026-12-03T17:34:47,8edc47a,sample_contract.pdf,2,777,0.0476,0.0133,1.0000,25.0,PP-OCRv5_mobile_det,korean_PP-OCRv5_mobile_rec,1280,200,paddlepaddle 3.2.0 (3.3.1 서버 CPU 추론 오류로 다운그레이드)
+2026-12-03T17:34:47,8edc47a,sample_contract_photo_p1.jpg,1,480,0.0667,0.0106,1.0000,8.1,PP-OCRv5_mobile_det,korean_PP-OCRv5_mobile_rec,1280,200,paddlepaddle 3.2.0 (3.3.1 서버 CPU 추론 오류로 다운그레이드)
+2026-12-03T17:34:47,8edc47a,sample_contract_photo_p2.jpg,1,297,0.1279,0.0000,1.0000,12.1,PP-OCRv5_mobile_det,korean_PP-OCRv5_mobile_rec,1280,200,paddlepaddle 3.2.0 (3.3.1 서버 CPU 추론 오류로 다운그레이드)

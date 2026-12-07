@@ -5,5 +5,5 @@ pydantic-settings>=2.4
 pymupdf>=1.24
 boto3>=1.34
 openai>=2.0
-paddlepaddle==3.3.1
+paddlepaddle==3.2.0  # 3.3.x는 리눅스 CPU 추론 오류 (EC2에서 확인)
 paddleocr==3.7.0  # 모델 이름 지정 방식이 버전마다 달라 고정
