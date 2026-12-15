@@ -1,0 +1,13 @@
+{
+  "address": "부산광역시 가상구 테스트로 101, 샘플빌 301호",
+  "deposit": 80000000,
+  "monthly_rent": 300000,
+  "contract_date": "2026-12-20",
+  "registry_s3_key": "fixtures/01_all_pass.pdf",
+  "user_checks": {
+    "contract_party": true,
+    "deposit_account": true,
+    "tax_arrears": true,
+    "landlord_hug_list": true
+  }
+}

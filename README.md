@@ -301,6 +301,20 @@ pytest
 - `law_refs`는 법령 RAG(4주차) 전까지 `[]`
 - 가상 계약서 2쪽 기준 약 55~70초. `/ocr` → `/extract` → `/review` 합치면 1분 30초 정도라 backend는 비동기로 호출해야 한다
 
+## 보증금 확인 엔진 (`engine/`)
+
+공공기관 기준을 통과했는지와 근거만 보여 준다. 결론("안전하다", "못 돌려받는다")은 쓰지 않는다.
+
+- 공통 형식: `engine/schema.py` (`CheckRequest`, `ItemResult`, `CheckResponse`, `ItemId`)
+- 실행 순서: `engine/registry/`(미니) `run(req) -> (items, facts)` 먼저, 그다음 `engine/market/`(감야) `run(req, facts) -> items`
+- `facts`(`RegistryFacts`)에는 채권최고액 합계, 근저당 접수일, 소유권 이전일만 담는다. 임대인 이름은 넣지 않는다
+- 계약 상대방, 입금 계좌, 세금 체납, HUG 명단은 사용자가 직접 확인해 `user_checks`로 보낸다
+- `passed`는 `status`가 `checked`일 때만 `true`·`false`, `missing`·`unreadable`이면 `null`
+- 안내 항목(`priority_repayment`, `balance_day_registry`)은 `checked`여도 `passed`가 `null`이고 점수에서 빠진다
+- `evidence`에는 확인한 사실만 쓴다. 결론 표현이 있으면 `ItemResult`를 만들 때 오류가 난다 (`assert_no_verdict`)
+- 지금 두 모듈은 stub이다. 주소가 `tests/fixtures/*/request.json`과 같으면 그 물건의 항목을, 아니면 전부 `missing`을 돌려준다
+- 테스트 물건은 모두 가짜 주소와 숫자다. 실제 등기부·이름·주소는 커밋하지 않는다
+
 ## 개발 규칙
 
 [harness/CONVENTION.md](https://github.com/professioNULL-presoma/harness/blob/main/CONVENTION.md)를 따릅니다.

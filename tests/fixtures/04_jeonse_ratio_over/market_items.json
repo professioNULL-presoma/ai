@@ -1,0 +1,6 @@
+[
+  {"id": "jeonse_ratio", "status": "checked", "passed": false, "value": 0.8, "threshold": 0.7, "evidence": "보증금 1억 2,000만 원, 매매 시세 1억 5,000만 원", "source": "국토교통부 실거래가", "precedents": []},
+  {"id": "guarantee_insurance", "status": "checked", "passed": true, "value": 1.0909, "threshold": 1.26, "evidence": "보증금 1억 2,000만 원, 공시가격 1억 1,000만 원", "source": "HUG 전세보증금반환보증 가입 요건", "precedents": []},
+  {"id": "senior_debt_ratio", "status": "checked", "passed": true, "value": 1.0909, "threshold": 1.26, "evidence": "채권최고액 없음, 선순위 보증금 없음, 내 보증금 1억 2,000만 원, 공시가격 1억 1,000만 원", "source": "HUG 전세보증금반환보증 가입 요건", "precedents": []},
+  {"id": "priority_repayment", "status": "checked", "passed": null, "value": 120000000, "threshold": 85000000, "evidence": "보증금 1억 2,000만 원, 부산광역시(군 제외) 적용 기준 보증금 8,500만 원 이하, 한도 2,800만 원", "source": "주택임대차보호법 시행령 제10조·제11조", "precedents": []}
+]
