@@ -25,9 +25,10 @@ class Settings(BaseSettings):
     max_upload_mb: int = 20
     max_pages: int = 20
 
-    # LLM (OpenAI). 연구 비교를 위해 날짜가 붙은 스냅샷으로 고정
-    openai_api_key: str = ""
-    llm_model: str = "gpt-5.5-2026-04-23"
+    # LLM (Claude)
+    anthropic_api_key: str = ""
+    llm_model: str = "claude-opus-5-5"
+    llm_effort: str = "medium"  # low | medium | high | xhigh | max. 높을수록 느리고 비쌈
     # 재시도는 backend(Spring)가 맡는다. ai까지 재시도하면 시도 횟수가 곱으로 늘어남
     llm_max_retries: int = 0
     # 단계별 LLM 호출 제한 시간. 가상 계약서 2쪽 실측(조건 정리 17초, 검토 55초)의 약 3~5배

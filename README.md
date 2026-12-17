@@ -164,7 +164,7 @@ pytest
 
 ### 분석 공통 (`/extract`, `/review`)
 
-- LLM: OpenAI `gpt-5.5-2026-04-23` (`.env`의 `LLM_MODEL`). 연구 비교를 위해 날짜가 붙은 스냅샷으로 고정
+- LLM: Claude `claude-opus-5-5` (`.env`의 `LLM_MODEL`, 생각 깊이는 `LLM_EFFORT`, 기본 `medium`). 안전 분류기가 거절하면 서버가 다른 모델로 한 번 더 시도한다
 - 입력 `pages`: `/ocr` 응답의 `pages`를 그대로 넣는다. `lines`·`width`·`height`가 있으면 원문 근거에 위치(`bbox`, 0~1 비율)가 붙고, `text`만 있어도 동작한다
 - **원문 근거 검증**: LLM이 인용한 문장을 OCR 결과에서 다시 찾아 실제 원문·페이지·위치로 바꾼다. 원문에서 찾지 못한 인용은 버린다
 - 응답 `meta`의 `model_name`, `model_version`, `prompt_version`은 DB에 그대로 저장한다 (프롬프트를 바꾸면 버전을 올림)
@@ -231,8 +231,8 @@ pytest
     }
   ],
   "meta": {
-    "model_name": "gpt-5.5-2026-04-23",
-    "model_version": "gpt-5.5-2026-04-23",
+    "model_name": "claude-opus-5-5",
+    "model_version": "claude-opus-5-5",
     "prompt_version": 2,
     "extraction_version": 2
   }
@@ -269,7 +269,7 @@ pytest
       "law_refs": []
     }
   ],
-  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 4 }
+  "meta": { "model_name": "claude-opus-5-5", "model_version": "claude-opus-5-5", "prompt_version": 4 }
 }
 ```
 
