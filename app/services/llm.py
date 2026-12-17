@@ -30,11 +30,10 @@ class ClaudeLlm:
     def __init__(self, api_key: str, model: str, effort: str, max_retries: int):
         import anthropic
 
-        if not api_key:
-            raise LlmError("ANTHROPIC_API_KEY가 설정되지 않았습니다")
         self.model = model
         self.effort = effort
-        self._client = anthropic.Anthropic(api_key=api_key, max_retries=max_retries)
+        # 키가 비어 있으면 SDK가 환경의 인증 정보(ant auth login 등)를 찾는다
+        self._client = anthropic.Anthropic(api_key=api_key or None, max_retries=max_retries)
 
     def parse(self, system: str, user: str, schema: type[T], timeout: float) -> tuple[T, str]:
         import anthropic
