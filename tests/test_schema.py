@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from registry_demo import sample
 from pydantic import ValidationError
 
 from engine import market, registry
@@ -104,7 +105,7 @@ def test_response_json_and_notice_check():
 # ---------- stub과 테스트 물건 ----------
 
 def _run(req: CheckRequest) -> tuple[list[ItemResult], RegistryFacts]:
-    items, facts = registry.run(req)  # 실행 순서: registry → market(facts)
+    items, facts = sample(req)  # 실행 순서: registry → market(facts)
     return items + market.run(req, facts), facts
 
 

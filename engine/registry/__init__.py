@@ -1,16 +1,163 @@
-"""등기부·건축물대장 확인 (담당: 미니). 지금은 테스트 물건을 돌려주는 stub."""
+"""마스킹 등기부에서 계약일 기준 확인 항목과 market용 사실값을 만든다."""
+import os
+from dataclasses import dataclass
+from datetime import date
+from io import BytesIO
 
-from engine.schema import CheckRequest, ItemId, ItemResult, RegistryFacts
-from engine.stub import load_facts, load_items
+from app.registry import read_document
+from engine.schema import CheckRequest, ItemId, ItemResult, ItemStatus, RegistryFacts
 
 ITEM_IDS = (
-    ItemId.PRIOR_MORTGAGE,
-    ItemId.TITLE_RESTRICTION,
-    ItemId.RECENT_TRANSFER,
-    ItemId.ILLEGAL_BUILDING,
+    ItemId.PRIOR_MORTGAGE, ItemId.TITLE_RESTRICTION,
+    ItemId.RECENT_TRANSFER, ItemId.ILLEGAL_BUILDING,
 )
+MORTGAGE, RESTRICTION, TRANSFER, BUILDING = ITEM_IDS
+SOURCE = "등기사항전부증명서"
+RESTRICTIONS = {"신탁", "압류", "가압류", "가처분", "경매개시결정", "강제경매개시결정", "임의경매개시결정"}
 
 
-def run(req: CheckRequest) -> tuple[list[ItemResult], RegistryFacts]:
-    """항목 결과와 market에 넘길 등기부 사실값. 등기부가 없으면 facts는 빈 값."""
-    return load_items(req, "registry_items.json", ITEM_IDS), load_facts(req)
+@dataclass(frozen=True)
+class BuildingFacts:
+    """건축HUB에서 같은 물건임을 확인한 후 전달하는 정규화 값."""
+    violation: bool | None
+    residential: bool | None
+
+
+def _building(data):
+    args = dict(id=BUILDING, source="건축물대장")
+    if data is None:
+        return ItemResult(**args, status=ItemStatus.MISSING)
+    if type(data.violation) is not bool or type(data.residential) is not bool:
+        return ItemResult(**args, status=ItemStatus.UNREADABLE)
+    label = "있음" if data.violation else "없음"
+    use = "주택" if data.residential else "주택 외"
+    return ItemResult(**args, status=ItemStatus.CHECKED,
+                      passed=not data.violation and data.residential,
+                      evidence=f"위반건축물 표시 {label}, 용도 {use}")
+
+
+def _active(rows, cutoff):
+    # 파서의 cancelled는 열람일 기준이다. 계약일 이후의 변경과 말소는 반영하지 않는다.
+    active = {}
+    previous = date.min
+    for row in rows:
+        day = date.fromisoformat(row["registration_date"])
+        if day > cutoff:
+            continue
+        if day < previous or not row["page"] or not row["rank"]:
+            raise ValueError("접수 순서 또는 원문 위치 확인 필요")
+        previous = day
+        if row["purpose"].endswith("등기말소"):
+            if not row["targets"]:
+                raise ValueError("말소 대상 없음")
+            for target in row["targets"]:
+                del active[target]
+        else:
+            active[row["rank"]] = row
+    return list(active.values())
+
+
+def _ref(row):
+    return f'{row["page"]}쪽 {row["rank"]}번 {row["purpose"]} {row["registration_date"]} 접수'
+
+
+def _checked(key, passed, evidence, **values):
+    return ItemResult(id=key, status=ItemStatus.CHECKED, passed=passed,
+                      evidence=evidence, source=SOURCE, **values)
+
+
+def _mortgages(rows):
+    loans = {}
+    for row in rows:
+        name = row["purpose"]
+        if name in {"근저당권설정", "근저당권변경"} and not row["amount"]:
+            raise ValueError("채권최고액 확인 필요")
+        if name == "근저당권설정":
+            loans[row["rank"]] = (row, row)
+        elif name == "근저당권변경":
+            target, = row["targets"]
+            if target in loans:
+                loans[target] = (loans[target][0], row)
+        elif name not in {"근저당권이전", "등기명의인표시", "등기명의인표시변경", "등기명의인표시경정"}:
+            raise ValueError("지원하지 않는 을구 권리")
+    total = sum(latest["amount"] for _, latest in loans.values())
+    dates = [date.fromisoformat(first["registration_date"]) for first, _ in loans.values()]
+    notes = []
+    for first, latest in loans.values():
+        link = "" if first is latest else f' → {_ref(latest)}'
+        notes.append(f'{_ref(first)}{link}, 채권최고액 {latest["amount"]:,}원')
+    evidence = "을구 " + (" / ".join(notes) or "계약일 기준 남아 있는 근저당권 설정 기록 없음")
+    return _checked(MORTGAGE, not loans, evidence, value=total), total, dates
+
+
+def _transfer(row, cutoff, days):
+    if row is None:
+        return _checked(TRANSFER, True, "갑구 소유권 이전 기록 없음"), None
+    last = date.fromisoformat(row["registration_date"])
+    evidence = "갑구 " + _ref(row)
+    if days is None:
+        return ItemResult(id=TRANSFER, status=ItemStatus.MISSING, source=SOURCE,
+                          evidence=evidence + ", 최근 이전 기준 기간 미설정"), last
+    elapsed = (cutoff - last).days
+    return _checked(TRANSFER, elapsed > days, f"{evidence}, 계약일과 {elapsed}일 차이",
+                    value=elapsed, threshold=days), last
+
+
+def evaluate(req: CheckRequest, document: dict, *, recent_days: int | None = None,
+             building: BuildingFacts | None = None) -> tuple[list[ItemResult], RegistryFacts]:
+    """app.registry가 반환한 문서만 사용한다. partial은 물건 식별이 불완전하다."""
+    if recent_days is not None and (type(recent_days) is not int or recent_days < 0):
+        raise ValueError("최근 이전 기준 기간은 0 이상의 정수여야 합니다")
+    building_item = _building(building)
+    status = document.get("status")
+    unknown = ItemStatus.MISSING if status == "missing" else ItemStatus.UNREADABLE
+
+    def unavailable():
+        items = [ItemResult(id=k, status=unknown, source=SOURCE) for k in ITEM_IDS[:3]]
+        return [*items, building_item], RegistryFacts()
+
+    if status != "parsed" or not document.get("title") or not document["title"].get("page"):
+        return unavailable()
+    try:
+        gap = _active(document["gap"], req.contract_date)
+        eul = _active(document["eul"], req.contract_date)
+        if not any(r["purpose"] in {"소유권이전", "소유권보존"} for r in gap):
+            return unavailable()
+        allowed = RESTRICTIONS | {"소유권이전", "소유권보존", "등기명의인표시", "등기명의인표시변경", "등기명의인표시경정"}
+        if any(r["purpose"] not in allowed for r in gap):
+            return unavailable()
+        loan, total, dates = _mortgages(eul)
+        limits = [_ref(r) for r in gap if r["purpose"] in RESTRICTIONS]
+        evidence = "갑구 " + (" / ".join(limits) or "계약일 기준 확인 대상 권리 제한 기록 없음")
+        restriction = _checked(RESTRICTION, not limits, evidence)
+        last = next((r for r in reversed(gap) if r["purpose"] == "소유권이전"), None)
+        transfer, last_date = _transfer(last, req.contract_date, recent_days)
+        facts = RegistryFacts(senior_debt_total=total, mortgage_dates=dates, last_transfer_date=last_date)
+        return [loan, restriction, transfer, building_item], facts
+    except (KeyError, ValueError, TypeError):
+        return unavailable()
+
+
+def _download(key):
+    from app.config import get_settings
+    from app.services.storage import StorageError, download_from_s3
+
+    settings = get_settings()
+    try:
+        data, _ = download_from_s3(key)
+    except StorageError:
+        return {"status": "missing"}
+    if len(data) > settings.max_upload_mb * 1024 * 1024:
+        return {"status": "unreadable"}
+    return read_document(BytesIO(data), max_pages=settings.max_pages)
+
+
+def run(req: CheckRequest, *, building: BuildingFacts | None = None,
+        recent_days: int | None = None) -> tuple[list[ItemResult], RegistryFacts]:
+    """백엔드가 소유권을 확인한 마스킹 PDF 키만 전달한다."""
+    key = (req.registry_s3_key or "").strip()
+    document = _download(key) if key else {"status": "missing"}
+    if recent_days is None:
+        raw = os.getenv("REGISTRY_RECENT_TRANSFER_DAYS", "").strip()
+        recent_days = int(raw) if raw else None
+    return evaluate(req, document, recent_days=recent_days, building=building)

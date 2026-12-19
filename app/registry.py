@@ -105,8 +105,17 @@ def _entries(lines):
             raise ValueError("말소 여부 불명")
         targets = TARGET.findall(body if cancelled_entry else prefix)
         name = purpose[0]
+        if not cancelled_entry and purpose.end() != len(prefix):
+            raise ValueError("복합 등기 목적 확인 필요")
+        if name == "소유권이전" and "신탁" in body:
+            raise ValueError("소유권 이전과 신탁 분리 확인 필요")
+        if name == "근저당권변경" and not cancelled_entry:
+            if len(targets) != 1 or records.get(targets[0], {}).get("purpose") != "근저당권설정":
+                raise ValueError("변경 대상 불명")
         amount = None
         if cancelled_entry:
+            if any(m[0] != name for m in PURPOSE.finditer(body)):
+                raise ValueError("여러 종류의 말소 확인 필요")
             if not targets:
                 raise ValueError("말소 대상 누락")
             for target in targets:
@@ -136,9 +145,16 @@ def analyze(path):
     failed = dict(status="missing", title=None, gap=None, eul=None)
     if not path or not Path(path).is_file():
         return failed
-    failed["status"] = "unreadable"
+    return read_document(path)
+
+
+def read_document(path, *, max_pages=None):
+    """경로 또는 메모리 스트림에서 읽는다. 원본을 디스크에 따로 저장하지 않는다."""
+    failed = dict(status="unreadable", title=None, gap=None, eul=None)
     try:
         with pdfplumber.open(path) as pdf:
+            if max_pages is not None and len(pdf.pages) > max_pages:
+                return failed
             pages = []
             for page in pdf.pages:
                 text = page.extract_text(x_tolerance=2) or ""
