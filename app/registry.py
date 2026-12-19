@@ -112,10 +112,15 @@ def _entries(lines):
             more = rf"(?:,\d+(?:-\d+)?번{re.escape(name)})*"
             if not re.fullmatch(more + r"(?:등기말소|말소|등|,)?", suffix):
                 raise ValueError("미지원 말소 목적")
-        elif suffix:
+        elif suffix and not (name == "소유권이전" and suffix in {"신탁", "및신탁", "·신탁", ",신탁"}):
             raise ValueError("미지원 등기 목적")
+        if name == "근저당권변경" and not cancelled_entry:
+            if len(targets) != 1 or records.get(targets[0], {}).get("purpose") != "근저당권설정":
+                raise ValueError("변경 대상 불명")
         amount = None
         if cancelled_entry:
+            if any(m[0] != name for m in PURPOSE.finditer(body)):
+                raise ValueError("여러 종류의 말소 확인 필요")
             if not targets:
                 raise ValueError("말소 대상 누락")
             for target in targets:
@@ -131,6 +136,9 @@ def _entries(lines):
         records[rank] = dict(rank=rank, page=page, purpose=name, targets=targets,
                              registration_date=date(*map(int, receipt.groups())).isoformat(),
                              amount=amount, cancelled=False)
+        # 같은 순위의 이전일과 신탁 표시를 모두 보존한다.
+        if name == "소유권이전" and "신탁" in body:
+            records[rank]["trust"] = True
     return list(records.values())
 
 
@@ -145,9 +153,16 @@ def analyze(path):
     failed = dict(status="missing", title=None, gap=None, eul=None)
     if not path or not Path(path).is_file():
         return failed
-    failed["status"] = "unreadable"
+    return read_document(path)
+
+
+def read_document(path, *, max_pages=None):
+    """경로 또는 메모리 스트림에서 읽는다. 원본을 디스크에 따로 저장하지 않는다."""
+    failed = dict(status="unreadable", title=None, gap=None, eul=None)
     try:
         with pdfplumber.open(path) as pdf:
+            if max_pages is not None and len(pdf.pages) > max_pages:
+                return failed
             pages = []
             for page in pdf.pages:
                 text = page.extract_text(x_tolerance=2) or ""

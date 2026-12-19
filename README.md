@@ -312,8 +312,23 @@ pytest
 - `passed`는 `status`가 `checked`일 때만 `true`·`false`, `missing`·`unreadable`이면 `null`
 - 안내 항목(`priority_repayment`, `balance_day_registry`)은 `checked`여도 `passed`가 `null`이고 점수에서 빠진다
 - `evidence`에는 확인한 사실만 쓴다. 결론 표현이 있으면 `ItemResult`를 만들 때 오류가 난다 (`assert_no_verdict`)
-- 지금 두 모듈은 stub이다. 주소가 `tests/fixtures/*/request.json`과 같으면 그 물건의 항목을, 아니면 전부 `missing`을 돌려준다
+- registry는 백엔드가 접근 권한을 확인한 마스킹 PDF의 S3 키를 받는다. market은 현재 테스트 주소 기반 stub이다.
 - 테스트 물건은 모두 가짜 주소와 숫자다. 실제 등기부·이름·주소는 커밋하지 않는다
+
+### 등기부 확인 (#18)
+
+레포 루트에서 실행한다. 예시 출력에는 주소와 이름을 포함하지 않는다.
+
+```sh
+python -m unittest discover -s tests -p 'test_registry*.py'
+PYTHONPATH=. python tests/registry_demo.py
+```
+
+- 데모는 가상 요청 5건과 별도로 작성한 갑구·을구 텍스트, 가상 건축물 정보를 사용한다. 정답 파일은 테스트에서만 대조한다. 실제 등기부 정확도 측정은 별도로 수행한다.
+- `registry.run(req)`는 요청의 계약일을 포함해 그날까지 접수된 내역을 적용한다. 같은 날의 시간 순서나 법적 우선순위는 판정하지 않는다. 명시된 말소와 변경만 반영하므로 전체 이력이 포함된 자료를 사용한다.
+- 최근 이전 기간은 `REGISTRY_RECENT_TRANSFER_DAYS` 또는 `recent_days` 인자로 지정한다. 경계일을 포함한다. 미설정 시 이전일은 facts에 보존하고 기간 비교는 보류한다. 데모의 90일은 테스트용이다.
+- 건축HUB 응답을 같은 물건으로 확인한 뒤 `registry.run(req, building=registry.BuildingFacts(violation=False, residential=True))`처럼 전달한다. 미제공은 missing, 값이 불완전하면 unreadable이다. 외부 API 조회와 용도 코드 변환은 별도 연동이 필요하다.
+- 요청 키는 마스킹과 소유권 검증을 마친 백엔드에서만 받는다. 표제부 누락, 복합 말소 등 판독 불가 시 등기부 항목은 통과시키지 않는다. 취소선만 있는 문서, 스캔본, 주소 일치 여부는 자동 검증하지 않는다.
 
 ## 개발 규칙
 
