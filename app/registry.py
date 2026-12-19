@@ -105,6 +105,15 @@ def _entries(lines):
             raise ValueError("말소 여부 불명")
         targets = TARGET.findall(body if cancelled_entry else prefix)
         name = purpose[0]
+        # 말소 행은 대상이 여러 개이거나 목적이 다음 줄에 이어질 수 있다.
+        suffix = prefix[purpose.end():]
+        if cancelled_entry:
+            # 여러 대상은 같은 종류만 허용한다. 줄바꿈 전의 '등'과 쉼표도 허용한다.
+            more = rf"(?:,\d+(?:-\d+)?번{re.escape(name)})*"
+            if not re.fullmatch(more + r"(?:등기말소|말소|등|,)?", suffix):
+                raise ValueError("미지원 말소 목적")
+        elif suffix:
+            raise ValueError("미지원 등기 목적")
         amount = None
         if cancelled_entry:
             if not targets:

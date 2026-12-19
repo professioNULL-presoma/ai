@@ -61,3 +61,9 @@ class RegistryTest(unittest.TestCase):
             result = analyze(path)
             self.assertEqual(result["status"], "unreadable")
             self.assertIsNone(result["eul"])
+
+    def test_unknown_transfer_suffix_is_not_an_ownership_transfer(self):
+        for purpose in ("소유권이전청구권가등기", "소유권이전기타", "소유권이전청구권가등기말소"):
+            text = BASE.replace("【 을 구 】", f"2 {purpose} 2025년3월1일\n【 을 구 】")
+            with self.subTest(purpose=purpose), self.assertRaises(ValueError):
+                parse_pages([text + "기록사항 없음"])
