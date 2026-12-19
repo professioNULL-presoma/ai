@@ -105,10 +105,15 @@ def _entries(lines):
             raise ValueError("말소 여부 불명")
         targets = TARGET.findall(body if cancelled_entry else prefix)
         name = purpose[0]
-        if not cancelled_entry and purpose.end() != len(prefix):
-            raise ValueError("복합 등기 목적 확인 필요")
-        if name == "소유권이전" and "신탁" in body:
-            raise ValueError("소유권 이전과 신탁 분리 확인 필요")
+        # 말소 행은 대상이 여러 개이거나 목적이 다음 줄에 이어질 수 있다.
+        suffix = prefix[purpose.end():]
+        if cancelled_entry:
+            # 여러 대상은 같은 종류만 허용한다. 줄바꿈 전의 '등'과 쉼표도 허용한다.
+            more = rf"(?:,\d+(?:-\d+)?번{re.escape(name)})*"
+            if not re.fullmatch(more + r"(?:등기말소|말소|등|,)?", suffix):
+                raise ValueError("미지원 말소 목적")
+        elif suffix and not (name == "소유권이전" and suffix in {"신탁", "및신탁", "·신탁", ",신탁"}):
+            raise ValueError("미지원 등기 목적")
         if name == "근저당권변경" and not cancelled_entry:
             if len(targets) != 1 or records.get(targets[0], {}).get("purpose") != "근저당권설정":
                 raise ValueError("변경 대상 불명")
@@ -131,6 +136,9 @@ def _entries(lines):
         records[rank] = dict(rank=rank, page=page, purpose=name, targets=targets,
                              registration_date=date(*map(int, receipt.groups())).isoformat(),
                              amount=amount, cancelled=False)
+        # 같은 순위의 이전일과 신탁 표시를 모두 보존한다.
+        if name == "소유권이전" and "신탁" in body:
+            records[rank]["trust"] = True
     return list(records.values())
 
 

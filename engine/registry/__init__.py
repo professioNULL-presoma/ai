@@ -39,14 +39,13 @@ def _building(data):
 def _active(rows, cutoff):
     # 파서의 cancelled는 열람일 기준이다. 계약일 이후의 변경과 말소는 반영하지 않는다.
     active = {}
-    previous = date.min
-    for row in rows:
+    # 부기등기는 주등기 바로 아래에 표시된다. 같은 접수일은 원문 순서를 유지한다.
+    for row in sorted(rows, key=lambda r: date.fromisoformat(r["registration_date"])):
         day = date.fromisoformat(row["registration_date"])
         if day > cutoff:
             continue
-        if day < previous or not row["page"] or not row["rank"]:
-            raise ValueError("접수 순서 또는 원문 위치 확인 필요")
-        previous = day
+        if not row["page"] or not row["rank"]:
+            raise ValueError("원문 위치 확인 필요")
         if row["purpose"].endswith("등기말소"):
             if not row["targets"]:
                 raise ValueError("말소 대상 없음")
@@ -127,7 +126,10 @@ def evaluate(req: CheckRequest, document: dict, *, recent_days: int | None = Non
         if any(r["purpose"] not in allowed for r in gap):
             return unavailable()
         loan, total, dates = _mortgages(eul)
-        limits = [_ref(r) for r in gap if r["purpose"] in RESTRICTIONS]
+        limits = [
+            _ref(r) + (", 신탁 표시" if r.get("trust") else "")
+            for r in gap if r["purpose"] in RESTRICTIONS or r.get("trust")
+        ]
         evidence = "갑구 " + (" / ".join(limits) or "계약일 기준 확인 대상 권리 제한 기록 없음")
         restriction = _checked(RESTRICTION, not limits, evidence)
         last = next((r for r in reversed(gap) if r["purpose"] == "소유권이전"), None)

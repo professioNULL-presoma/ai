@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
-from registry_demo import sample
+from tests.registry_demo import sample
 from pydantic import ValidationError
 
 from engine import market, registry

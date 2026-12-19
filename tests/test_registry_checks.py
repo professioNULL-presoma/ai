@@ -6,7 +6,7 @@ from unittest.mock import patch
 from app.registry import parse_pages
 from engine import registry
 from engine.schema import CheckRequest, RegistryFacts
-from registry_demo import BASE, LOAN, ROOT, SECTIONS, sample
+from tests.registry_demo import BASE, LOAN, ROOT, SECTIONS, sample
 
 
 class RegistryChecks(unittest.TestCase):
@@ -82,9 +82,31 @@ class RegistryChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check(eul="1-1 9번근저당권변경 2023년2월1일 채권최고액 금100원")
 
-    def test_ambiguous_trust_not_passed(self):
-        with self.assertRaises(ValueError):
-            self.check("3 소유권이전및신탁 2026년12월1일")
+    def test_transfer_and_trust_share_one_rank(self):
+        for body in ("소유권이전및신탁 2026년12월10일", "소유권이전 2026년12월10일 신탁 신탁원부 제42호"):
+            with self.subTest(body=body):
+                items, facts = self.check("3 " + body, recent_days=30)
+                self.assertFalse(items[1].passed)
+                self.assertIn("신탁", items[1].evidence)
+                self.assertIn("3번", items[1].evidence)
+                self.assertFalse(items[2].passed)
+                self.assertEqual(facts.last_transfer_date, date(2026, 12, 10))
+                self.assertNotIn("제42호", str(items))
+
+    def test_supplementary_entries_do_not_reorder_main_entries(self):
+        text = BASE.replace("2 소유권이전 2019년5월14일",
+                            "1-1 1번등기명의인표시변경 2023년1월1일\n2 소유권이전 2021년1월1일")
+        doc = parse_pages([text + """【을구】
+1 근저당권설정 2021년2월3일 채권최고액 금100,000,000원
+1-1 1번근저당권변경 2024년1월1일 채권최고액 금80,000,000원
+2 근저당권설정 2022년5월1일 채권최고액 금50,000,000원"""])
+        for year, total in ((2023, 150000000), (2024, 130000000)):
+            self.req.contract_date = date(year, 1, 1)
+            items, facts = registry.evaluate(self.req, doc, recent_days=90)
+            self.assertEqual([i.passed for i in items[:3]], [False, True, True])
+            self.assertEqual(facts.senior_debt_total, total)
+            self.assertEqual(facts.mortgage_dates, [date(2021, 2, 3), date(2022, 5, 1)])
+            self.assertEqual(facts.last_transfer_date, date(2021, 1, 1))
 
     def test_no_title_no_pass(self):
         doc = parse_pages(["【갑구】\n1 소유권보존 2019년5월14일\n【을구】\n기록사항 없음"])
