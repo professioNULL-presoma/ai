@@ -1,0 +1,6 @@
+[
+  {"id": "prior_mortgage", "status": "missing", "passed": null, "value": null, "threshold": null, "evidence": null, "source": "등기사항전부증명서", "precedents": []},
+  {"id": "title_restriction", "status": "missing", "passed": null, "value": null, "threshold": null, "evidence": null, "source": "등기사항전부증명서", "precedents": []},
+  {"id": "recent_transfer", "status": "missing", "passed": null, "value": null, "threshold": null, "evidence": null, "source": "등기사항전부증명서", "precedents": []},
+  {"id": "illegal_building", "status": "checked", "passed": true, "value": null, "threshold": null, "evidence": "위반건축물 표시 없음, 용도 다세대주택", "source": "건축물대장", "precedents": []}
+]

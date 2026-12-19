@@ -1,0 +1,6 @@
+[
+  {"id": "prior_mortgage", "status": "checked", "passed": true, "value": null, "threshold": null, "evidence": "을구에 근저당 기록 없음", "source": "등기사항전부증명서", "precedents": []},
+  {"id": "title_restriction", "status": "checked", "passed": true, "value": null, "threshold": null, "evidence": "갑구에 신탁·압류·가압류·경매개시 기록 없음", "source": "등기사항전부증명서", "precedents": []},
+  {"id": "recent_transfer", "status": "checked", "passed": true, "value": null, "threshold": null, "evidence": "마지막 소유권 이전 2019-05-14 접수", "source": "등기사항전부증명서", "precedents": []},
+  {"id": "illegal_building", "status": "checked", "passed": true, "value": null, "threshold": null, "evidence": "위반건축물 표시 없음, 용도 다세대주택", "source": "건축물대장", "precedents": []}
+]
