@@ -1,0 +1,135 @@
+"""등기·가격 자료에서 금액과 비율을 계산한다. 외부 API 호출과 점수 합산은 하지 않는다."""
+
+from decimal import Decimal
+from fractions import Fraction
+from math import floor
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from engine.market.debt import confirmed_debt
+from engine.schema import CheckRequest, ItemId, ItemResult, ItemStatus, RegistryFacts
+
+_HUG = "HUG 전세보증금반환보증 금액 요건 https://www.khug.or.kr/hug/web/ig/dr/igdr000001.jsp?tabMenu=Y"
+_JEONSE = "한국부동산원 가격비율(전세가격/매매가격)"
+_REGISTRY = "등기부 을구 근저당 채권최고액 합계"
+
+
+class RatioPolicy(BaseModel):
+    """내부 비교 기준. 미합의 상태에서는 비율만 제공한다."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    jeonse_limit: Decimal | None = Field(default=None, gt=0)
+    senior_limit: Decimal | None = Field(default=None, gt=0)
+
+
+class HugInputs(BaseModel):
+    """신규 반환보증의 가격 적용순위와 선순위 공제 범위를 별도로 확인한 경우에만 전달."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+    house_price: int = Field(strict=True, gt=0)
+    price_source: str = Field(min_length=1)
+    capital_area: bool = Field(strict=True)
+    # 등기부의 합계가 이번 금액 계산에 쓸 선순위 담보채권과 일치하는지 확인해야 한다.
+    debt_confirmed: bool = Field(default=False, strict=True)
+    rent_conversion_rate: Decimal | None = Field(default=None, gt=0, le=1)
+
+
+def _pending(item_id: ItemId, source: str, reason: str, *statuses: str | None,
+             value: float | None = None) -> ItemResult:
+    status = ItemStatus.UNREADABLE if ItemStatus.UNREADABLE in statuses else ItemStatus.MISSING
+    return ItemResult(id=item_id, status=status, source=source, evidence=reason, value=value)
+
+
+def _available(amount: int | None, status: str | None) -> bool:
+    # 조회 오류가 있으면 이전 실행에 남아 있던 금액도 사용하지 않는다.
+    return type(amount) is int and amount >= 0 and status in (None, ItemStatus.CHECKED)
+
+
+def _compare(item_id: ItemId, numerator: int, denominator: int, limit: Decimal | None,
+             source: str, evidence: str) -> ItemResult:
+    ratio = Fraction(numerator, denominator)
+    if limit is None:
+        return _pending(item_id, source, f"{evidence}. 비교 기준 미설정", value=float(ratio))
+    return ItemResult(
+        id=item_id, status=ItemStatus.CHECKED, value=float(ratio), threshold=float(limit),
+        passed=ratio <= limit, evidence=evidence, source=f"{source} · 집사 비교 설정",
+    )
+
+
+def _guarantee(req: CheckRequest, debt: int | None, debt_status: str | None,
+               prior: int | None, hug: HugInputs | None) -> ItemResult:
+    item = ItemId.GUARANTEE_INSURANCE
+    if not req.deposit:
+        return _pending(item, _HUG, "보증금 0원으로 금액 비교 대상이 없음")
+    if hug is None:
+        return _pending(item, _HUG, "신규 보증의 적용 주택가격과 지역 확인 필요", debt_status)
+    source = f"{_HUG} · {hug.price_source} · {_REGISTRY}"
+    # 공시가격에 일괄 배수를 적용하지 않는다. 주택가격은 신청일·유형별 적용순위로 결정한다.
+    before_debt = hug.house_price * 90 // 100
+    price = f"HUG 적용 주택가격 {hug.house_price:,}원, 차감 전 90% {before_debt:,}원"
+    if debt is None or prior is None or not hug.debt_confirmed:
+        return _pending(item, source, f"{price}. 선순위 담보채권과 타 임차인 보증금 확인 필요", debt_status)
+
+    remaining = before_debt - debt - prior
+    regional_cap = 700_000_000 if hug.capital_area else 500_000_000
+    evidence = (
+        f"{price}, 선순위 담보채권 {debt:,}원, 선순위 보증금 {prior:,}원, "
+        f"차감 후 {remaining:,}원, 지역 상한 {regional_cap:,}원"
+    )
+    if req.monthly_rent:
+        if hug.rent_conversion_rate is None:
+            return _pending(item, source, f"{evidence}. 보증 신청 시 적용 전월세전환율 확인 필요")
+        # 전환금액은 지역 상한에만 반영한다. 원 미만을 버리기 전에 상한에서 차감한다.
+        rent = Fraction(req.monthly_rent * 12) / Fraction(hug.rent_conversion_rate)
+        regional_cap = floor(regional_cap - rent)
+        evidence += f", 월세 {req.monthly_rent:,}원, 연 전환율 {hug.rent_conversion_rate * 100}%"
+    limit = max(0, min(remaining, regional_cap))
+    return ItemResult(
+        id=item, status=ItemStatus.CHECKED, value=req.deposit, threshold=limit,
+        passed=req.deposit <= limit, source=source,
+        evidence=f"{evidence}. 보증금 {req.deposit:,}원과 한도 {limit:,}원 비교. 기타 심사 요건은 별도 확인",
+    )
+
+
+def calculate(
+    req: CheckRequest, facts: RegistryFacts, *,
+    sale_price: int | None = None, sale_source: str | None = None, sale_status: str | None = None,
+    public_price: int | None = None, public_source: str | None = None, public_status: str | None = None,
+    prior_deposits: int | None = None, debt_status: str | None = None,
+    policy: RatioPolicy = RatioPolicy(), hug: HugInputs | None = None,
+) -> list[ItemResult]:
+    """금액은 원, 비율은 1이 100%다. 확인된 선순위 보증금이 없을 때만 0을 전달한다."""
+    jeonse, senior = ItemId.JEONSE_RATIO, ItemId.SENIOR_DEBT_RATIO
+    sale_source = (sale_source or "").strip()
+    public_source = (public_source or "").strip()
+    sale_basis = f"{_JEONSE} · {sale_source or '매매 시세 출처 미확인'}"
+    if _available(sale_price, sale_status) and sale_price and sale_source:
+        note = " (월세 제외, 보증금만 반영)" if req.monthly_rent else ""
+        sale_item = _compare(
+            jeonse, req.deposit, sale_price, policy.jeonse_limit, sale_basis,
+            f"보증금 {req.deposit:,}원{note}, 매매 시세 {sale_price:,}원",
+        )
+    else:
+        sale_item = _pending(jeonse, sale_basis, "매매 시세와 출처 확인 필요", sale_status)
+
+    debt = confirmed_debt(facts)
+    if not _available(debt, debt_status):
+        debt = None
+    prior = prior_deposits if _available(prior_deposits, None) else None
+    public_basis = f"집사 합산 비율 · {_REGISTRY} · {public_source or '공시가격 출처 미확인'}"
+    if debt is None or prior is None or not (
+        _available(public_price, public_status) and public_price and public_source
+    ):
+        debt_note = "채권최고액 미확인" if debt is None else f"채권최고액 {debt:,}원"
+        prior_note = "선순위 보증금 미확인" if prior is None else f"선순위 보증금 {prior:,}원"
+        senior_item = _pending(
+            senior, public_basis, f"{debt_note}, {prior_note}. 합산하려면 두 금액과 공시가격 근거 필요",
+            public_status, debt_status,
+        )
+    else:
+        senior_item = _compare(
+            senior, debt + prior + req.deposit, public_price, policy.senior_limit, public_basis,
+            f"채권최고액 {debt:,}원, 선순위 보증금 {prior:,}원, 내 보증금 {req.deposit:,}원, "
+            f"공시가격 {public_price:,}원",
+        )
+    return [sale_item, _guarantee(req, debt, debt_status, prior, hug), senior_item]
