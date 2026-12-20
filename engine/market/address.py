@@ -145,7 +145,7 @@ def _digits(row: dict, field: str, width: int, *, pad: bool = False) -> str:
         raise ValueError
     if pad:
         value = value.zfill(width)
-    if len(value) != width:
+    if len(value) != width or (not pad and not value.strip("0")):
         raise ValueError
     return value
 
@@ -154,10 +154,22 @@ def _compact(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
+    """중복 응답 필드를 마지막 값으로 덮어쓰면 후보 수나 주소가 바뀔 수 있다."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError
+    return fields
+
+
 def _parse(row: dict, query: _Query) -> Resolution:
     road, jibun = row["roadAddrPart1"].strip(), row["jibunAddr"].strip()
     si, sgg, emd = (row[name].strip() for name in ("siNm", "sggNm", "emdNm"))
     if not all((road, jibun, si, emd)) or row["mtYn"] not in ("0", "1"):
+        raise ValueError
+    # 지번으로 검색해도 도로명 기본주소가 건물번호로 끝나야 한다.
+    number = re.search(r"[로길]\s+(?:지하\s*)?([0-9]+)(?:-[0-9]+)?$", road)
+    if not number or not number[1].strip("0") or re.search(r"[0-9A-Za-z]\s*[동층호]\s", road):
         raise ValueError
     building = (row.get("bdNm") or "").strip()
     if building and query.building and _compact(building) != _compact(query.building):
@@ -198,7 +210,7 @@ def resolve(raw: str, *, fetch: Callable[[str], bytes] = _request) -> Resolution
         body = fetch(query.base)
         if len(body) > 128_000:
             raise ValueError
-        results = json.loads(body)["results"]
+        results = json.loads(body, object_pairs_hook=_unique_fields)["results"]
         common = results["common"]
         if str(common["errorCode"]) != "0":
             return Resolution("missing", "service_error")
