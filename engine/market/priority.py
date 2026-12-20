@@ -92,7 +92,9 @@ def priority_repayment(
 ) -> ItemResult:
     """말소되지 않은 근저당 중 가장 이른 접수일을 참고한다. 점수에는 포함하지 않는다."""
     dates = facts.mortgage_dates
-    if confirmed_debt(facts) is None:
+    if confirmed_debt(facts, as_of=req.contract_date) is None:
+        if any(day > req.contract_date for day in dates):
+            return _missing("계약일 뒤 접수된 담보가 포함돼 있습니다. 계약일 기준 자료를 확인하세요.")
         return _missing("등기부에서 말소되지 않은 담보물권의 유무와 설정 접수일을 확인하세요.")
     if dates:
         when = min(dates)
