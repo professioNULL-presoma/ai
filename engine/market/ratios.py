@@ -2,7 +2,8 @@
 
 from decimal import Decimal
 from fractions import Fraction
-from math import floor
+from math import floor, isfinite
+from sys import float_info
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,16 +43,23 @@ def _pending(item_id: ItemId, source: str, reason: str, *statuses: str | None,
 
 def _available(amount: int | None, status: str | None) -> bool:
     # 조회 오류가 있으면 이전 실행에 남아 있던 금액도 사용하지 않는다.
-    return type(amount) is int and amount >= 0 and status in (None, ItemStatus.CHECKED)
+    return type(amount) is int and 0 <= amount <= float_info.max and status in (None, ItemStatus.CHECKED)
 
 
 def _compare(item_id: ItemId, numerator: int, denominator: int, limit: Decimal | None,
              source: str, evidence: str) -> ItemResult:
     ratio = Fraction(numerator, denominator)
+    try:
+        value = float(ratio)
+    except OverflowError:
+        return _pending(item_id, source, "표시 범위를 넘는 금액 확인 필요")
     if limit is None:
-        return _pending(item_id, source, f"{evidence}. 비교 기준 미설정", value=float(ratio))
+        return _pending(item_id, source, f"{evidence}. 비교 기준 미설정", value=value)
+    threshold = float(limit)
+    if not isfinite(threshold) or threshold <= 0:
+        return _pending(item_id, source, "비교 기준 범위 확인 필요")
     return ItemResult(
-        id=item_id, status=ItemStatus.CHECKED, value=float(ratio), threshold=float(limit),
+        id=item_id, status=ItemStatus.CHECKED, value=value, threshold=threshold,
         passed=ratio <= limit, evidence=evidence, source=f"{source} · 집사 비교 설정",
     )
 
@@ -59,9 +67,7 @@ def _compare(item_id: ItemId, numerator: int, denominator: int, limit: Decimal |
 def _guarantee(req: CheckRequest, debt: int | None, debt_status: str | None,
                prior: int | None, hug: HugInputs | None) -> ItemResult:
     item = ItemId.GUARANTEE_INSURANCE
-    if not req.deposit:
-        return _pending(item, _HUG, "보증금 0원으로 금액 비교 대상이 없음")
-    if hug is None:
+    if hug is None or not _available(hug.house_price, None):
         return _pending(item, _HUG, "신규 보증의 적용 주택가격과 지역 확인 필요", debt_status)
     source = f"{_HUG} · {hug.price_source} · {_REGISTRY}"
     # 공시가격에 일괄 배수를 적용하지 않는다. 주택가격은 신청일·유형별 적용순위로 결정한다.
@@ -77,13 +83,21 @@ def _guarantee(req: CheckRequest, debt: int | None, debt_status: str | None,
         f"차감 후 {remaining:,}원, 지역 상한 {regional_cap:,}원"
     )
     if req.monthly_rent:
-        if hug.rent_conversion_rate is None:
+        if not _available(req.monthly_rent, None) or hug.rent_conversion_rate is None:
             return _pending(item, source, f"{evidence}. 보증 신청 시 적용 전월세전환율 확인 필요")
         # 전환금액은 지역 상한에만 반영한다. 원 미만을 버리기 전에 상한에서 차감한다.
         rent = Fraction(req.monthly_rent * 12) / Fraction(hug.rent_conversion_rate)
         regional_cap = floor(regional_cap - rent)
         evidence += f", 월세 {req.monthly_rent:,}원, 연 전환율 {hug.rent_conversion_rate * 100}%"
     limit = max(0, min(remaining, regional_cap))
+    if req.deposit <= limit and debt * 100 > hug.house_price * 60:
+        return ItemResult(
+            id=item, status=ItemStatus.MISSING, value=req.deposit, threshold=limit,
+            source=source, evidence=(
+                f"{evidence}. 보증금 {req.deposit:,}원은 한도 {limit:,}원 이내이나 "
+                "선순위 담보채권이 적용 주택가격의 60%를 초과해 별도 확인 필요"
+            ),
+        )
     return ItemResult(
         id=item, status=ItemStatus.CHECKED, value=req.deposit, threshold=limit,
         passed=req.deposit <= limit, source=source,
@@ -103,6 +117,14 @@ def calculate(
     sale_source = (sale_source or "").strip()
     public_source = (public_source or "").strip()
     sale_basis = f"{_JEONSE} · {sale_source or '매매 시세 출처 미확인'}"
+    public_basis = f"집사 합산 비율 · {_REGISTRY} · {public_source or '공시가격 출처 미확인'}"
+    if not req.deposit or not _available(req.deposit, None):
+        reason = "보증금 0원으로 금액 비교 대상이 없음" if not req.deposit else "표시 범위를 넘는 보증금 확인 필요"
+        return [
+            _pending(jeonse, sale_basis, reason, sale_status),
+            _pending(ItemId.GUARANTEE_INSURANCE, _HUG, reason, debt_status),
+            _pending(senior, public_basis, reason, public_status, debt_status),
+        ]
     if _available(sale_price, sale_status) and sale_price and sale_source:
         note = " (월세 제외, 보증금만 반영)" if req.monthly_rent else ""
         sale_item = _compare(
@@ -112,11 +134,10 @@ def calculate(
     else:
         sale_item = _pending(jeonse, sale_basis, "매매 시세와 출처 확인 필요", sale_status)
 
-    debt = confirmed_debt(facts)
+    debt = confirmed_debt(facts, as_of=req.contract_date)
     if not _available(debt, debt_status):
         debt = None
     prior = prior_deposits if _available(prior_deposits, None) else None
-    public_basis = f"집사 합산 비율 · {_REGISTRY} · {public_source or '공시가격 출처 미확인'}"
     if debt is None or prior is None or not (
         _available(public_price, public_status) and public_price and public_source
     ):
