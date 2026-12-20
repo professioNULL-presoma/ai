@@ -5,7 +5,7 @@ import pytest
 from tests.registry_demo import sample
 from pydantic import ValidationError
 
-from engine import market, registry
+from engine import market, registry, stub
 from engine.schema import (
     DISCLAIMER, CheckRequest, CheckResponse, ItemResult, RegistryFacts, Score, assert_no_verdict,
 )
@@ -106,7 +106,7 @@ def test_response_json_and_notice_check():
 
 def _run(req: CheckRequest) -> tuple[list[ItemResult], RegistryFacts]:
     items, facts = sample(req)  # 실행 순서: registry → market(facts)
-    return items + market.run(req, facts), facts
+    return items + stub.load_items(req, "market_items.json", market.ITEM_IDS), facts
 
 
 @pytest.mark.parametrize("case, failed, missing, debt", [
