@@ -1,0 +1,322 @@
+"""건축HUB 전유부와 호별 공동주택가격, 국토부 비교 매매를 별도로 조회한다."""
+
+import os
+import re
+import xml.etree.ElementTree as ET
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
+from decimal import Decimal
+from http.client import HTTPException
+from statistics import median
+from time import monotonic
+from typing import TYPE_CHECKING
+from urllib.parse import unquote, urlencode
+from urllib.request import HTTPRedirectHandler, build_opener
+
+if TYPE_CHECKING:
+    from engine.market.address import Address
+
+_BASE = "https://apis.data.go.kr/1613000/"
+_HUB = _BASE + "BldRgstHubService/"
+_SALES = {
+    "아파트": ("AptTradeDev", "aptNm"),
+    "다세대주택": ("RHTrade2", "mhouseNm"),
+    "연립주택": ("RHTrade2", "mhouseNm"),
+    "오피스텔": ("OffiTrade", "offiNm"),
+}
+_Row = dict[str, str]
+_Fetch = Callable[[str, _Row], bytes]
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    building_status: str = "missing"
+    building_use: str | None = None
+    area_m2: Decimal | None = None
+    violation: bool | None = None  # 전유공용면적에는 위반 여부를 확인할 근거가 없다.
+    market_status: str = "missing"
+    market_price: int | None = None
+    market_date: date | None = None
+    market_source: str = "국토교통부 매매 실거래가"
+    trade_count: int = 0
+    public_status: str = "missing"
+    public_price: int | None = None
+    public_date: date | None = None
+    public_source: str = "건축HUB 공동주택가격(전유부)"
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # 인증키가 포함된 URL을 다른 대상으로 전달하지 않는다.
+
+
+def _remote(*, budget: float = 8, timeout: float = 4) -> _Fetch:
+    key = os.getenv("DATA_GO_KR_SERVICE_KEY", "").strip()
+    deadline = monotonic() + budget
+    opener = build_opener(_NoRedirect)
+    allowed = {_HUB + "getBrExposPubuseAreaInfo", _HUB + "getBrHsprcInfo"}
+    allowed.update(_BASE + f"RTMSDataSvc{s}/getRTMSDataSvc{s}" for s, _ in _SALES.values())
+
+    def fetch(url: str, params: _Row) -> bytes:
+        remaining = deadline - monotonic()
+        if not key or url not in allowed or remaining <= 0:
+            raise OSError
+        query = urlencode({**params, "serviceKey": unquote(key)})
+        with opener.open(f"{url}?{query}", timeout=min(remaining, timeout)) as response:
+            data = response.read(4_000_001)
+            if not data:
+                raise OSError
+            return data
+
+    return fetch
+
+
+def _pages(fetch: _Fetch, url: str, params: _Row) -> Iterator[_Row]:
+    """한 페이지씩 읽는다. 소비자는 끝까지 읽은 뒤에만 계산 결과를 확정한다."""
+    hub = url.startswith(_HUB)
+    requested = 100 if hub else 1000
+    limit = 1000 if hub else 10
+    seen = 0
+    total = size = None
+    for page in range(1, limit + 1):
+        xml = fetch(url, {**params, "pageNo": str(page), "numOfRows": str(requested)})
+        if len(xml) > 4_000_000 or b"<!DOCTYPE" in xml.upper():
+            raise ValueError
+        root = ET.fromstring(xml)
+        code = root.findtext("header/resultCode")
+        if code is None and root.find("cmmMsgHeader") is None:
+            raise ValueError
+        if code not in {"00", "000", "0000"}:
+            raise OSError
+        count = int(root.findtext("body/totalCount", ""))
+        if count < 0 or (total is not None and count != total):
+            raise ValueError
+        total = count
+        if int(root.findtext("body/pageNo", "1")) != page:
+            raise ValueError
+        items = root.findall("body/items/item")
+        if seen + len(items) > total or (not items and seen != total):
+            raise ValueError
+        if total == 0:
+            return
+        reported = root.findtext("body/numOfRows")
+        if reported is not None:
+            width = int(reported)
+            if not 1 <= width <= requested or (size is not None and width != size):
+                raise ValueError
+            if len(items) != min(width, total - seen):
+                raise ValueError
+            size = width
+        if total > (size or requested) * limit:
+            raise OSError
+        for item in items:
+            row = {c.tag: (c.text or "").strip() for c in item}
+            seen += 1
+            if "rnum" in row and int(row["rnum"]) != seen:
+                raise ValueError
+            yield row
+        if seen == total:
+            return
+    raise OSError
+
+
+def _label(value: str, suffix: str) -> str:
+    return re.sub(r"^제(?=[0-9])", "", value.replace(" ", "").removesuffix(suffix))
+
+
+def _same_lot(row: _Row, lot: _Row) -> bool:
+    return all(row.get(k) and row[k].zfill(len(v)) == v for k, v in lot.items())
+
+
+def _name_matches(row: _Row, name: str) -> bool:
+    reported = row.get("bldNm", "").replace(" ", "")
+    return not name or not reported or reported == name.replace(" ", "")
+
+
+def _unit(rows: Iterable[_Row], lot: _Row, address: "Address") -> _Row | None:
+    # 동을 생략한 경우 같은 필지에 별도 동 표기가 섞이면 하나로 단정하지 않는다.
+    match = None
+    labels = set()
+    for row in rows:
+        if (not _same_lot(row, lot) or row.get("exposPubuseGbCd") != "1"
+                or row.get("regstrKindCd") != "4" or row.get("mainAtchGbCd") != "0"
+                or row.get("regstrGbCd", "2") != "2"):
+            continue
+        dong = row.get("dongNm", "").replace(" ", "")
+        labels.add(dong)
+        if address.dong and _label(dong, "동") != address.dong:
+            continue
+        if _label(row.get("hoNm", ""), "호") != address.ho:
+            continue
+        if match is not None:
+            return None
+        match = row
+    if not match or (not address.dong and len(labels) != 1):
+        return None
+    unit = match
+    if not _name_matches(unit, address.building_name):
+        return None
+    requested = getattr(address, "requested_building", "").replace(" ", "")
+    requested_floor = getattr(address, "floor", None)
+    if requested_floor:
+        floor = unit.get("flrNo", "")
+        if (not re.fullmatch(r"[0-9]+", floor) or int(floor) != int(requested_floor)
+                or int(floor) == 0 or unit.get("flrGbCdNm") not in (None, "", "지상")):
+            return None
+    if not address.dong and unit.get("dongNm"):
+        # 일부 대장은 동 칸에 건물명 전체를 넣는다. 별도 동번호는 추정하지 않는다.
+        road = getattr(address, "road_address", "").replace(" ", "")
+        hub_road = unit.get("newPlatPlc", "").split("(")[0].replace(" ", "")
+        if (not requested or requested != unit["dongNm"].replace(" ", "")
+                or re.fullmatch(r"(?:주건축물)?제?[0-9A-Za-z가-힣]동|(?:주건축물)?제?[0-9]+동?", requested)
+                or not road or road != hub_road or not requested_floor
+                or unit.get("flrGbCdNm") != "지상"
+                or any(v and v.replace(" ", "") != requested
+                       for v in (address.building_name, unit.get("bldNm")))):
+            return None
+        if not unit.get("bldNm"):
+            unit = dict(unit, bldNm=unit["dongNm"])
+    name = address.building_name or unit.get("bldNm", "")
+    if requested and requested != name.replace(" ", ""):
+        return None
+    return unit
+
+
+def _positive(value: str) -> int:
+    if not re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+", value):
+        raise ValueError
+    amount = int(value.replace(",", ""))
+    if amount <= 0:
+        raise ValueError
+    return amount
+
+
+def _public(rows: Iterable[_Row], lot: _Row, unit: _Row, day: date, result: Snapshot, name: str) -> Snapshot:
+    prices = set()
+    for row in rows:
+        if not _same_lot(row, lot) or row.get("regstrKindCd") != "4":
+            continue
+        if row.get("mgmBldrgstPk") != unit["mgmBldrgstPk"]:
+            continue
+        if not _name_matches(row, name):
+            return result
+        if any(row.get(k) and _label(row[k], s) != _label(unit.get(k, ""), s)
+               for k, s in (("dongNm", "동"), ("hoNm", "호"))):
+            continue
+        if not row.get("stdDay") or not row.get("hsprc"):
+            continue
+        standard = date.fromisoformat(row["stdDay"])
+        if standard.year != day.year or standard > day:
+            continue
+        if row.get("crtnDay") and date.fromisoformat(row["crtnDay"]) > day:
+            continue
+        # NUMBER(30,9)의 0 소수부만 제거한다. 원 미만이 있으면 반올림하지 않는다.
+        price = re.sub(r"\.0{1,9}$", "", row["hsprc"])
+        prices.add((standard, _positive(price)))
+    if not prices:
+        return result
+    latest, won = max(prices)
+    if sum(d == latest for d, _ in prices) != 1:
+        return result
+    return replace(result, public_price=won, public_date=latest, public_status="checked")
+
+
+def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snapshot, building: str) -> Snapshot:
+    service, name = _SALES[use]
+    url = _BASE + f"RTMSDataSvc{service}/getRTMSDataSvc{service}"
+    jibun = ("산" if address.mountain else "") + str(int(address.bun))
+    if int(address.ji):
+        jibun += f"-{int(address.ji)}"
+    deals = []
+    apartment_ids = set()
+    month = day.replace(day=1)
+    for _ in range(3):
+        params = {"LAWD_CD": address.adm_cd[:5], "DEAL_YMD": month.strftime("%Y%m")}
+        for row in _pages(fetch, url, params):
+            if row.get("cdealType") or row.get("cdealDay"):
+                continue
+            if (row.get("sggCd") != params["LAWD_CD"] or row.get("umdNm") != address.emd_nm
+                    or row.get("jibun", "").replace(" ", "") != jibun):
+                continue
+            if row.get("umdCd") and row["umdCd"] != address.adm_cd[5:]:
+                continue
+            # 아파트 상세 응답의 별도 본·부번도 지번과 일치해야 한다. 0000은 부번 0이다.
+            if use == "아파트" and any(
+                row.get(key) and (not re.fullmatch(r"[0-9]{1,4}", row[key]) or int(row[key]) != int(expected))
+                for key, expected in (("bonbun", address.bun), ("bubun", address.ji))
+            ):
+                continue
+            if row.get("aptDong") and _label(row["aptDong"], "동") != address.dong:
+                continue
+            if row.get("houseType") and row["houseType"] not in (use, use.removesuffix("주택")):
+                continue
+            if row.get(name, "").replace(" ", "") != building.replace(" ", ""):
+                continue
+            if Decimal(row["excluUseAr"]) != result.area_m2:
+                continue
+            when = date(int(row["dealYear"]), int(row["dealMonth"]), int(row["dealDay"]))
+            if month <= when <= day and when.month == month.month:
+                # 두 해제 필드가 모두 누락된 표본은 공백 응답과 구분한다. 일부만 집계하지 않는다.
+                if "cdealType" not in row and "cdealDay" not in row:
+                    raise ValueError
+                if use == "아파트" and row.get("aptSeq"):
+                    apartment_ids.add(row["aptSeq"])
+                    if len(apartment_ids) > 1:
+                        return result
+                deals.append((when, _positive(row["dealAmount"]) * 10_000))
+        month = (month - timedelta(days=1)).replace(day=1)
+    if not deals:
+        return result
+    return replace(result, market_status="checked", market_price=int(median(p for _, p in deals)),
+                   market_date=max(d for d, _ in deals), trade_count=len(deals))
+
+
+_UNAVAILABLE = (OSError, HTTPException)
+_UNREADABLE = (ET.ParseError, ValueError, ArithmeticError, LookupError)
+
+
+def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None) -> Snapshot:
+    """정규화된 주소로 조회한다. 금액은 원 단위, 시세는 비교 매매 표본의 중앙값."""
+    result = Snapshot()
+    if not address.ho:
+        return result
+    if fetch is None:
+        fetch = _remote()
+    lot = {"sigunguCd": address.adm_cd[:5], "bjdongCd": address.adm_cd[5:],
+           "platGbCd": "1" if address.mountain else "0", "bun": address.bun, "ji": address.ji}
+    try:
+        rows = _pages(fetch, _HUB + "getBrExposPubuseAreaInfo", lot)
+        unit = _unit(rows, lot, address)
+        if not unit or not unit.get("mgmBldrgstPk"):
+            return result
+        area = Decimal(unit["area"])
+        if not area.is_finite() or area <= 0:
+            raise ValueError
+        use = unit["mainPurpsCdNm"]
+        result = replace(result, building_status="checked", building_use=use, area_m2=area)
+    except _UNAVAILABLE:
+        return result
+    except _UNREADABLE:
+        return replace(result, building_status="unreadable")
+    if use not in _SALES:
+        return result
+    building = address.building_name or unit.get("bldNm", "")
+    if use != "오피스텔":
+        try:
+            prices = _pages(fetch, _HUB + "getBrHsprcInfo", lot)
+            result = _public(prices, lot, unit, as_of, result, building)
+        except _UNAVAILABLE:
+            pass
+        except _UNREADABLE:
+            result = replace(result, public_status="unreadable")
+    if not building:
+        # 공시가격은 전유부 식별자로 연결하지만 매매는 같은 지번·면적만으로 특정할 수 없다.
+        return result
+    result = replace(result, market_source=f"국토교통부 {use} 매매 실거래가(3개월 비교 중앙값)")
+    try:
+        return _trades(fetch, address, as_of, use, result, building)
+    except _UNAVAILABLE:
+        return result
+    except _UNREADABLE:
+        return replace(result, market_status="unreadable")
