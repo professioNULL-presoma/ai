@@ -24,10 +24,10 @@ class RegistryChecks(unittest.TestCase):
                 path = ROOT / case
                 req = CheckRequest.model_validate_json((path / "request.json").read_bytes())
                 items, facts = sample(req)
-                expected = json.loads((path / "registry_items.json").read_text())
+                expected = json.loads((path / "registry_items.json").read_bytes())
                 self.assertEqual([(i.id, i.status, i.passed) for i in items],
                                  [(i["id"], i["status"], i["passed"]) for i in expected])
-                self.assertEqual(facts.model_dump(mode="json"), json.loads((path / "registry_facts.json").read_text()))
+                self.assertEqual(facts.model_dump(mode="json"), json.loads((path / "registry_facts.json").read_bytes()))
 
     def test_contract_snapshot(self):
         eul = LOAN + "\n1-1 1번근저당권변경 2025년1월1일 채권최고액 금80,000,000원\n2 1번근저당권설정등기말소 2026년12월20일"
