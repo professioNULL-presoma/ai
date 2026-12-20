@@ -84,6 +84,10 @@ def _pages(fetch: _Fetch, url: str, params: _Row) -> Iterator[_Row]:
         if len(xml) > 4_000_000 or b"<!DOCTYPE" in xml.upper():
             raise ValueError
         root = ET.fromstring(xml)
+        # 모호한 페이지 정보나 중복된 결과 코드를 첫 값으로 임의 해석하지 않는다.
+        for path in ("header", "header/resultCode", "body", "body/totalCount", "body/pageNo", "body/numOfRows"):
+            if len(root.findall(path)) > 1:
+                raise ValueError
         code = root.findtext("header/resultCode")
         if code is None and root.find("cmmMsgHeader") is None:
             raise ValueError
@@ -105,13 +109,18 @@ def _pages(fetch: _Fetch, url: str, params: _Row) -> Iterator[_Row]:
             width = int(reported)
             if not 1 <= width <= requested or (size is not None and width != size):
                 raise ValueError
-            if len(items) != min(width, total - seen):
-                raise ValueError
             size = width
+        elif size is None:
+            # 페이지당 행 수를 생략하는 응답은 첫 페이지에서 실제 폭을 확인한다.
+            size = len(items)
+        if size > requested or len(items) != min(size, total - seen):
+            raise ValueError
         if total > (size or requested) * limit:
             raise OSError
         for item in items:
             row = {c.tag: (c.text or "").strip() for c in item}
+            if len(row) != len(item):
+                raise ValueError
             seen += 1
             if "rnum" in row and int(row["rnum"]) != seen:
                 raise ValueError
@@ -164,10 +173,12 @@ def _unit(rows: Iterable[_Row], lot: _Row, address: "Address") -> _Row | None:
         if (not re.fullmatch(r"[0-9]+", floor) or int(floor) != int(requested_floor)
                 or int(floor) == 0 or unit.get("flrGbCdNm") not in (None, "", "지상")):
             return None
+    road = _road(getattr(address, "road_address", ""))
+    hub_road = _road(unit.get("newPlatPlc", ""))
+    if road and hub_road and road != hub_road:
+        return None
     if not address.dong and unit.get("dongNm"):
         # 일부 대장은 동 칸에 건물명 전체를 넣는다. 별도 동번호는 추정하지 않는다.
-        road = getattr(address, "road_address", "").replace(" ", "")
-        hub_road = unit.get("newPlatPlc", "").split("(")[0].replace(" ", "")
         if (not requested or requested != unit["dongNm"].replace(" ", "")
                 or re.fullmatch(r"(?:주건축물)?제?[0-9A-Za-z가-힣]동|(?:주건축물)?제?[0-9]+동?", requested)
                 or not road or road != hub_road or not requested_floor
@@ -183,6 +194,20 @@ def _unit(rows: Iterable[_Row], lot: _Row, address: "Address") -> _Row | None:
     return unit
 
 
+def _road(value: str) -> str:
+    """끝에 붙은 참고항목만 제외한다. 괄호 뒤의 다른 건물번호를 버리지 않는다."""
+    return re.sub(r"\s+", "", re.sub(r"\([^()]*\)\s*$", "", value))
+
+
+def _area(value: str) -> Decimal:
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+        raise ValueError
+    area = Decimal(value)
+    if area <= 0:
+        raise ValueError
+    return area
+
+
 def _positive(value: str) -> int:
     if not re.fullmatch(r"[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+", value):
         raise ValueError
@@ -192,7 +217,8 @@ def _positive(value: str) -> int:
     return amount
 
 
-def _public(rows: Iterable[_Row], lot: _Row, unit: _Row, day: date, result: Snapshot, name: str) -> Snapshot:
+def _public(rows: Iterable[_Row], lot: _Row, unit: _Row, day: date, result: Snapshot,
+            name: str, road: str) -> Snapshot:
     prices = set()
     for row in rows:
         if not _same_lot(row, lot) or row.get("regstrKindCd") != "4":
@@ -211,6 +237,10 @@ def _public(rows: Iterable[_Row], lot: _Row, unit: _Row, day: date, result: Snap
             continue
         if row.get("crtnDay") and date.fromisoformat(row["crtnDay"]) > day:
             continue
+        # 대장 식별자가 같아도 공시 행 자체의 도로명이 다르면 가격을 적용하지 않는다.
+        price_road = _road(row.get("newPlatPlc", ""))
+        if road and price_road and road != price_road:
+            return result
         # NUMBER(30,9)의 0 소수부만 제거한다. 원 미만이 있으면 반올림하지 않는다.
         price = re.sub(r"\.0{1,9}$", "", row["hsprc"])
         prices.add((standard, _positive(price)))
@@ -253,7 +283,7 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
                 continue
             if row.get(name, "").replace(" ", "") != building.replace(" ", ""):
                 continue
-            if Decimal(row["excluUseAr"]) != result.area_m2:
+            if _area(row["excluUseAr"]) != result.area_m2:
                 continue
             when = date(int(row["dealYear"]), int(row["dealMonth"]), int(row["dealDay"]))
             if month <= when <= day and when.month == month.month:
@@ -290,9 +320,7 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None) -> S
         unit = _unit(rows, lot, address)
         if not unit or not unit.get("mgmBldrgstPk"):
             return result
-        area = Decimal(unit["area"])
-        if not area.is_finite() or area <= 0:
-            raise ValueError
+        area = _area(unit["area"])
         use = unit["mainPurpsCdNm"]
         result = replace(result, building_status="checked", building_use=use, area_m2=area)
     except _UNAVAILABLE:
@@ -305,7 +333,8 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None) -> S
     if use != "오피스텔":
         try:
             prices = _pages(fetch, _HUB + "getBrHsprcInfo", lot)
-            result = _public(prices, lot, unit, as_of, result, building)
+            road = _road(getattr(address, "road_address", "")) or _road(unit.get("newPlatPlc", ""))
+            result = _public(prices, lot, unit, as_of, result, building, road)
         except _UNAVAILABLE:
             pass
         except _UNREADABLE:
