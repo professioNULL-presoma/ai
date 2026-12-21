@@ -69,6 +69,8 @@ def _mortgages(rows):
     loans = {}
     for row in rows:
         name = row["purpose"]
+        if name == "건물 한정 부기" or (name == "근저당권변경" and row.get("debtor_only") and row["amount"] is None):
+            continue
         if name in {"근저당권설정", "근저당권변경"} and not row["amount"]:
             raise ValueError("채권최고액 확인 필요")
         if name == "근저당권설정":
@@ -122,19 +124,27 @@ def evaluate(req: CheckRequest, document: dict, *, recent_days: int | None = Non
         eul = _active(document["eul"], req.contract_date)
         if not any(r["purpose"] in {"소유권이전", "소유권보존"} for r in gap):
             return unavailable()
-        allowed = RESTRICTIONS | {"소유권이전", "소유권보존", "등기명의인표시", "등기명의인표시변경", "등기명의인표시경정"}
+        allowed = RESTRICTIONS | {"민간임대주택등기", "소유권이전", "소유권보존", "등기명의인표시", "등기명의인표시변경", "등기명의인표시경정"}
         if any(r["purpose"] not in allowed for r in gap):
             return unavailable()
-        loan, total, dates = _mortgages(eul)
+        leases = [r for r in eul if r["purpose"] == "주택임차권"]
+        loan, total, dates = _mortgages(r for r in eul if r["purpose"] != "주택임차권")
         limits = [
-            _ref(r) + (", 신탁 표시" if r.get("trust") else "")
+            "갑구 " + _ref(r) + (", 신탁 표시" if r.get("trust") else "")
             for r in gap if r["purpose"] in RESTRICTIONS or r.get("trust")
         ]
-        evidence = "갑구 " + (" / ".join(limits) or "계약일 기준 확인 대상 권리 제한 기록 없음")
+        # 보증금이 불명확해도 임차권 등기 자체는 권리 제한 근거다.
+        deposits = [row.get("deposit") for row in leases]
+        tenant_total = None if None in deposits else sum(deposits)
+        for row, amount in zip(leases, deposits):
+            label = "미확인" if amount is None else f"{amount:,}원"
+            limits.append(f"을구 {_ref(row)}, 보증금 {label}")
+        evidence = " / ".join(limits) or "갑구·을구 계약일 기준 확인 대상 권리 제한 기록 없음"
         restriction = _checked(RESTRICTION, not limits, evidence)
         last = next((r for r in reversed(gap) if r["purpose"] == "소유권이전"), None)
         transfer, last_date = _transfer(last, req.contract_date, recent_days)
-        facts = RegistryFacts(senior_debt_total=total, mortgage_dates=dates, last_transfer_date=last_date)
+        facts = RegistryFacts(senior_debt_total=total, tenant_deposit_total=tenant_total,
+                              mortgage_dates=dates, last_transfer_date=last_date)
         return [loan, restriction, transfer, building_item], facts
     except (KeyError, ValueError, TypeError):
         return unavailable()
