@@ -60,7 +60,7 @@ def _remote(*, budget: float = 8, timeout: float = 4) -> _Fetch:
     key = Settings().data_go_kr_service_key.get_secret_value().strip()
     deadline = monotonic() + budget
     opener = build_opener(_NoRedirect)
-    allowed = {_HUB + "getBrExposPubuseAreaInfo", _HUB + "getBrHsprcInfo"}
+    allowed = {_HUB + "getBrExposPubuseAreaInfo", _HUB + "getBrHsprcInfo", _HUB + "getBrTitleInfo"}
     allowed.update(_BASE + f"RTMSDataSvc{s}/getRTMSDataSvc{s}" for s, _ in _SALES.values())
 
     def fetch(url: str, params: _Row) -> bytes:
@@ -230,7 +230,9 @@ def _unit(rows: Iterable[_Row], lot: _Row, address: "Address") -> _Row | None:
             unit = dict(unit, bldNm=unit["dongNm"])
     name = address.building_name or unit.get("bldNm", "")
     if requested and requested != name.replace(" ", ""):
-        return None
+        # 다세대의 두 건물명이 모두 비었을 때만 표제부에서 입력한 이름을 재확인한다.
+        if name or unit.get("mainPurpsCdNm") != "다세대주택":
+            return None
     return unit
 
 
@@ -292,7 +294,32 @@ def _public(rows: Iterable[_Row], lot: _Row, unit: _Row, day: date, result: Snap
     return replace(result, public_price=won, public_date=latest, public_status="checked")
 
 
-def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snapshot, building: str) -> Snapshot:
+def _single_title(rows: Iterable[_Row], lot: _Row, unit: _Row, road: str, day: date) -> _Row | None:
+    """한 필지 전체를 확인해 해당 전유부와 연결할 수 있는 주건축물 한 동만 허용한다."""
+    title = None
+    for row in rows:
+        if not _same_lot(row, lot):
+            return None
+        if row.get("mainAtchGbCd") == "1":
+            continue
+        if row.get("mainAtchGbCd") != "0" or title is not None:
+            return None
+        title = row
+    if (not title or not title.get("mgmBldrgstPk") or title.get("regstrKindCd") != "3"
+            or title.get("regstrGbCd") != "2" or not road or _road(title.get("newPlatPlc", "")) != road
+            or _label(title.get("dongNm", ""), "동") != _label(unit.get("dongNm", ""), "동")):
+        return None
+    if title.get("useAprDay"):
+        # ISO 주차 형식은 승인일로 해석하지 않는다.
+        if not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", title["useAprDay"]):
+            raise ValueError
+        if date.fromisoformat(title["useAprDay"]) > day:
+            return None
+    return title
+
+
+def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snapshot,
+            building: str, *, approved: date | None = None) -> Snapshot:
     service, name = _SALES[use]
     url = _BASE + f"RTMSDataSvc{service}/getRTMSDataSvc{service}"
     jibun = ("산" if address.mountain else "") + str(int(address.bun))
@@ -301,6 +328,10 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
     deals = []
     apartment_ids = set()
     month = day.replace(day=1)
+    # 이름 없는 단일 주건축물은 사용승인연도를 추가로 대조한다.
+    if not building and (use != "다세대주택" or approved is None):
+        return result
+    trade_names = set()
     # 한 단계의 모든 월·페이지가 성공해야 중앙값을 확정한다.
     windows = (3, 6, 12) if use in ("오피스텔", "다세대주택") else (3,)
     for months in range(1, windows[-1] + 1):
@@ -323,12 +354,25 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
                 continue
             if row.get("houseType") and row["houseType"] not in (use, use.removesuffix("주택")):
                 continue
-            if row.get(name, "").replace(" ", "") != building.replace(" ", ""):
+            trade_name = row.get(name, "").replace(" ", "")
+            if building:
+                if trade_name != building.replace(" ", ""):
+                    continue
+            elif (row.get("houseType") not in ("다세대", "다세대주택")
+                  or row.get("buildYear") != str(approved.year)):
                 continue
             if _area(row["excluUseAr"]) != result.area_m2:
                 continue
             when = date(int(row["dealYear"]), int(row["dealMonth"]), int(row["dealDay"]))
             if month <= when <= day and when.month == month.month:
+                if not building:
+                    if when < approved:
+                        continue
+                    if trade_name:
+                        trade_names.add(trade_name)
+                        if len(trade_names) > 1:
+                            _LOG.info("market api=RHTrade2 outcome=ambiguous_names")
+                            return result
                 # 두 해제 필드가 모두 누락된 표본은 공백 응답과 구분한다. 일부만 집계하지 않는다.
                 if "cdealType" not in row and "cdealDay" not in row:
                     raise ValueError
@@ -376,10 +420,34 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None) -> S
     if use not in _SALES:
         return result
     building = address.building_name or unit.get("bldNm", "")
+    road = _road(getattr(address, "road_address", "")) or _road(unit.get("newPlatPlc", ""))
+    approved = None
+    basis = ""
+    if use == "다세대주택" and not building:
+        requested = getattr(address, "requested_building", "").replace(" ", "")
+        try:
+            titles = _pages(fetch, _HUB + "getBrTitleInfo", lot)
+            title = _single_title(titles, lot, unit, road, as_of)
+            if title:
+                building = title.get("bldNm", "")
+                if building:
+                    basis = "표제부 건물명 대조"
+                elif title.get("useAprDay"):
+                    approved = date.fromisoformat(title["useAprDay"])
+                    basis = "단일 주건축물·사용승인연도 대조"
+            else:
+                _LOG.info("market api=getBrTitleInfo outcome=no_unique_title")
+        except _UNAVAILABLE:
+            pass
+        except _UNREADABLE:
+            if requested:
+                return Snapshot(building_status="unreadable")
+            result = replace(result, market_status="unreadable")
+        if requested and requested != building.replace(" ", ""):
+            return Snapshot()
     if use != "오피스텔":
         try:
             prices = _pages(fetch, _HUB + "getBrHsprcInfo", lot)
-            road = _road(getattr(address, "road_address", "")) or _road(unit.get("newPlatPlc", ""))
             result = _public(prices, lot, unit, as_of, result, building, road)
             if result.public_price is None:
                 _LOG.info("market api=getBrHsprcInfo outcome=no_match")
@@ -387,13 +455,16 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None) -> S
             pass
         except _UNREADABLE:
             result = replace(result, public_status="unreadable")
-    if not building:
+    if not building and approved is None:
         _LOG.info("market api=trade outcome=no_building_name")
-        # 공시가격은 전유부 식별자로 연결하지만 매매는 같은 지번·면적만으로 특정할 수 없다.
+        # 전유부 식별자로 확인한 공시가격은 유지한다.
         return result
     result = replace(result, market_source=f"국토교통부 {use} 매매 실거래가(3개월 비교 중앙값)")
     try:
-        return _trades(fetch, address, as_of, use, result, building)
+        compared = _trades(fetch, address, as_of, use, result, building, approved=approved)
+        if basis and compared.market_status == "checked":
+            return replace(compared, market_source=f"{compared.market_source} · {basis}")
+        return compared
     except _UNAVAILABLE:
         return result
     except _UNREADABLE:
