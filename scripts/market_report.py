@@ -8,10 +8,12 @@ from pathlib import Path
 from tests.market_cases import inspect_case
 
 NAMES = ("기본 예시", "선순위 담보", "신탁 등기", "전세가율 초과", "등기부 없음")
-FAILURES = {
+VARIANTS = {
     "no_result": "주소 검색 0건", "ambiguous": "주소 후보 여러 건", "timeout": "주소 검색 시간 초과",
     "different_unit": "다른 호실", "no_price": "공시가격 누락", "api_error": "건축물 조회 실패",
     "broken": "건축물 응답 판독 실패",
+    "area_adjustment": "유사 면적 거래 환산", "no_sales": "12개월 비교 거래 0건",
+    "sale_timeout": "마지막 달 매매 조회 실패",
 }
 HEADINGS = ["전세가율", "보증 금액 한도", "선순위 합산 비율", "최우선변제 안내"]
 
@@ -19,7 +21,7 @@ HEADINGS = ["전세가율", "보증 금액 한도", "선순위 합산 비율", "
 def cases():
     for index, name in enumerate(NAMES):
         yield index, name, "normal"
-    for mode, name in FAILURES.items():
+    for mode, name in VARIANTS.items():
         yield 0, name, mode
 
 
@@ -34,6 +36,7 @@ def build():
             "building_status": data.building_status, "violation": data.violation,
             "market_price": data.market_price, "market_date": data.market_date.isoformat() if data.market_date else None,
             "trade_count": data.trade_count, "public_price": data.public_price,
+            "market_no_match": data.market_no_match,
             "public_date": data.public_date.isoformat() if data.public_date else None,
             "items": [i.model_dump(mode="json") for i in report.items],
         })
@@ -71,9 +74,10 @@ def _row(row):
         values.append(f'<div class="cell"><small>{title}</small><b class="{style}">{label}</b> {value}</div>')
         details.append(f'<p><strong>{title}</strong> {escape(item["evidence"] or "")}'
                        f'<span>{escape(item["source"] or "")}</span></p>')
+    trades = f"{row['trade_count']}건" if row["trade_count"] or row["market_no_match"] else "미확인"
     return f"""<details><summary><strong>{escape(row['case'])}</strong>{''.join(values)}</summary>
     <div class="detail">보증금 {_won(row['deposit'])} · 채권최고액 {_won(row['senior_debt_total'])} ·
-    비교 거래 {row['trade_count']}건 · 공시가격 {_won(row['public_price'])}
+    비교 거래 {trades} · 공시가격 {_won(row['public_price'])}
     {''.join(details)}</div></details>"""
 
 
@@ -94,7 +98,7 @@ def render(rows):
     .info{color:#305f95}.pending{color:#7f5b0a}.detail{padding:16px 24px;border-top:1px solid #e5ebef}
     .detail p{margin-top:14px}footer{margin-top:32px;color:#506376}a{color:#174d75}
     @media(max-width:830px){summary{grid-template-columns:1fr 1fr}summary strong{grid-column:1/-1}}
-    </style><main><header>집사　/　가상 데이터 검증　·　2026.12.19</header>
+    </style><main><header>집사　/　가상 데이터 검증　·　2026.12.22</header>
     <h1>시세 모듈의 네 가지 결과</h1>
     <p>각 행을 펼치면 계산 근거와 출처를 볼 수 있습니다. 실제 매물 조회나 서비스 화면 검증 결과는 포함하지 않았습니다.</p>
     <aside>테스트 전용으로 전세가율 70%, 선순위 합산 126%, 별도 확인한 타 임차인 보증금 0원을 가정했습니다.
@@ -102,8 +106,9 @@ def render(rows):
     <h2>가상 물건 5건</h2>
     <p>선순위 담보가 있는 두 번째 물건의 보증 금액 한도는 4,380만 원입니다. 다섯 번째 물건은 등기 정보가 없어 채권을 0원으로 처리하지 않았습니다.</p>
     """ + "".join(_row(r) for r in rows[:5]) + """
-    <h2>첫 번째 물건에서 조회 조건을 바꾼 7건</h2>
+    <h2>첫 번째 물건에서 조회 조건을 바꾼 10건</h2>
     <p>공시가격이 없어도 비교 매매 자료를 확인하면 전세가율은 계산할 수 있습니다. 주소가 확정되지 않으면 모든 항목을 보류합니다.</p>
+    <p>마지막 세 건은 면적 환산, 거래 0건, 조회 실패를 비교합니다. 12개월 동안 거래가 없을 때만 140%를 적용한 참고 비율을 근거에 표시하며 점수에서 제외합니다.</p>
     """ + "".join(_row(r) for r in rows[5:]) + """
     <footer>등기 사실과 외부 응답을 모의했습니다. 신탁과 위반건축물 등 다른 항목은 이 표의 범위 밖입니다.
     최우선변제 안내는 점수에서 제외합니다. 법률 자문을 제공하지 않습니다.</footer></main></html>"""

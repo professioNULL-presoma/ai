@@ -72,9 +72,16 @@ def market_inputs(index, mode="normal", *, configured=True):
                 return xml()
             return xml(dict(PRICE, bun=number, ji="0", hsprc=str(price * 10_000)))
         assert url.endswith("getRTMSDataSvcAptTradeDev")
-        if params["DEAL_YMD"] != "202612":
+        if mode == "sale_timeout" and params["DEAL_YMD"] == "202601":
+            raise TimeoutError
+        if mode in ("sale_timeout", "no_sales") or params["DEAL_YMD"] != "202612":
             return xml()
         trade = dict(SALE, dealMonth="12", dealDay="15", dealAmount=f"{sale:,}", jibun=number)
+        if mode == "area_adjustment":
+            # 55㎡ 1억 1천만 원과 65㎡ 1억 5,600만 원을 각각 59.9㎡로 환산한다.
+            return xml(dict(trade, excluUseAr="55", dealAmount="11,000"),
+                       dict(trade, excluUseAr="65", dealAmount="15,600"),
+                       dict(trade, cdealType="O"))
         return xml(trade, dict(trade, dealAmount="99,999", cdealType="O"))
 
     options = {}

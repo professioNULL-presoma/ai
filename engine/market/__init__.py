@@ -91,31 +91,37 @@ def assess(
         basis = sales.source if sales else ""
         if sales and sales.latest_date:
             basis += f" · 최근 계약일 {sales.latest_date} · {sales.trade_count}건"
+        # 전체 기간을 확인한 0건만 참고 비율에 쓴다. 통신 실패는 months=0이다.
+        no_match = (sales is not None and sales.months == 12 and sales.trade_count == 0
+                    and sales.latest_date is None and sales.status == "missing" and sales.price is None)
+        if no_match:
+            basis += " · 12개월 비교 거래 0건"
         published = price.source if price else ""
         if price and price.standard:
             published += f" · 기준일 {price.standard}"
         items = calculate_whole_house(
             req, facts, building_id=house.building_id if valid else None, evidence=whole_evidence,
             sale_price=sales.price if sales else None, sale_source=basis,
-            sale_status=sales.status if sales else snapshot.building_status,
+            sale_status=sales.status if sales else snapshot.building_status, sale_no_match=no_match,
             public_price=price.amount if price else None, public_source=published,
             public_status=price.status if price else snapshot.building_status,
             policy=policy, hug=hug, debt_status="unreadable" if unreadable else debt_status,
         )
     else:
+        identified = snapshot.building_status == "checked"
         items = calculate(
-            req, facts, sale_price=snapshot.market_price, public_price=snapshot.public_price,
+            req, facts, sale_price=snapshot.market_price if identified else None,
+            public_price=snapshot.public_price if identified else None,
             sale_source=sale_source, public_source=public_source,
             sale_status="unreadable" if unreadable else snapshot.market_status,
             public_status="unreadable" if unreadable else snapshot.public_status,
             prior_deposits=prior_deposits, policy=policy, hug=hug, debt_status=debt_status,
-            public_label="기준시가" if snapshot.building_use == "오피스텔" else "공시가격",
+            building_use=snapshot.building_use,
+            sale_no_match=(identified and snapshot.market_no_match and snapshot.trade_count == 0
+                           and snapshot.market_date is None),
         )
-    if debt_status in ("unreadable", "missing"):
-        items.append(ItemResult(id=ItemId.PRIORITY_REPAYMENT, status=debt_status,
-                                evidence="말소되지 않은 담보물권과 접수일 확인 필요", source="등기부 을구"))
-    else:
-        items.append(priority_repayment(req, facts, si_nm=addr.si_nm, sgg_nm=addr.sgg_nm, emd_nm=addr.emd_nm))
+    items.append(priority_repayment(req, facts, si_nm=addr.si_nm, sgg_nm=addr.sgg_nm,
+                                    emd_nm=addr.emd_nm, debt_status=debt_status))
     return Report(items, snapshot, resolution.reason)
 
 

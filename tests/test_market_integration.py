@@ -152,7 +152,7 @@ def test_generated_report_has_no_raw_address_or_object_key():
 
     data = build()
     html = render(data)
-    assert len(data) == html.count("<details>") == 12
+    assert len(data) == html.count("<details>") == 15
     assert data[1]["items"][1]["threshold"] == 43_800_000
     assert data[4]["senior_debt_total"] is None
     assert "테스트로" not in html and "registry_s3_key" not in json.dumps(data)
