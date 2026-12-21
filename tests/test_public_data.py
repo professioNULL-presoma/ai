@@ -101,7 +101,7 @@ def test_type_and_month_boundaries(use, endpoint, name):
             return responses(units=xml(dict(UNIT, mainPurpsCdNm=use)))(url, params)
         assert url.endswith(f"RTMSDataSvc{endpoint}/getRTMSDataSvc{endpoint}")
         seen.append(params["DEAL_YMD"])
-        return xml(dict(SALE, dealYear="2025", dealMonth="11", **{name: "샘플빌"}))
+        return xml(dict(SALE, dealYear="2025", dealMonth="11", houseType=use, **{name: "샘플빌"}))
 
     result = lookup(ADDRESS, DAY, fetch=fetch)
     assert seen == ["202601", "202512", "202511"]
@@ -232,7 +232,7 @@ def test_officetel_uses_first_complete_window_only(month, expected):
             return xml(item)
         if month == "202510" and ym == "202508":
             return xml(dict(item, dealAmount="11,000"))
-        return xml(dict(item, cdealType="O"), dict(item, excluUseAr="59.89"), dict(item, offiNm="다른빌"))
+        return xml(dict(item, cdealType="O"), dict(item, excluUseAr="53.90"), dict(item, offiNm="다른빌"))
     result = lookup(ADDRESS, DAY, fetch=fetch)
     assert len(set(calls)) == len(calls) == expected
     assert f"({expected}개월" in result.market_source

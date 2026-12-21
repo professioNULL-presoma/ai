@@ -110,6 +110,22 @@ def test_multiple_pages_and_failure_after_received_trade(error, status):
     assert lookup(ADDRESS, DAY, **HOUSE, fetch=fetch) == DetachedSales(status=status)
 
 
+@pytest.mark.parametrize("field", ["houseType", "sggCd", "umdNm", "totalFloorAr", "plottageAr"])
+def test_unidentified_row_does_not_confirm_twelve_empty_months(field):
+    assert compare(dict(SALE, **{field: ""})) == DetachedSales()
+    assert compare(dict(SALE, **{field: ""}, cdealType="O")) == DetachedSales(months=12)
+
+
+def test_later_sale_with_missing_amount_does_not_invalidate_earlier_comparable():
+    later = dict(SALE, dealDay="19", dealAmount="")
+    assert compare(later, SALE) == compare(SALE)
+    assert compare(later) == DetachedSales(months=12)
+
+
+def test_wrong_month_does_not_confirm_zero_transactions():
+    assert compare(dict(SALE, dealMonth="2")) == DetachedSales()
+
+
 def test_default_client_allowlist_paging_and_logs(monkeypatch, caplog):
     caplog.set_level("INFO")
 

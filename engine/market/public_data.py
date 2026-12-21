@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
+from fractions import Fraction
 from http.client import HTTPException
 from itertools import chain
 from statistics import median
@@ -62,6 +63,7 @@ class Snapshot:
     public_date: date | None = None
     public_source: str = "건축HUB 공동주택가격(전유부)"
     whole_house: WholeHouse | None = None
+    market_no_match: bool = False  # 12개월 매매 응답을 정상 대조하고 적합한 거래가 없을 때만 참
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -332,6 +334,33 @@ def _single_title(rows: Iterable[_Row], lot: _Row, unit: _Row, road: str, day: d
     return title
 
 
+@dataclass(frozen=True)
+class _Trade:
+    when: date
+    area: Fraction
+    amount: str
+    identity: str
+    cancellation_known: bool
+
+
+def _summarize(result: Snapshot, months: int, target: Fraction, selected: list[_Trade]) -> Snapshot:
+    # 면적 우선순위로 채택한 표본끼리만 건물 식별자와 해제 여부를 확인한다.
+    if len({trade.identity for trade in selected if trade.identity}) > 1:
+        _LOG.info("market api=trade outcome=ambiguous_names")
+        return result
+    if not all(trade.cancellation_known for trade in selected):
+        raise ValueError
+    # 만원에서 원으로 바꾸고, 면적이 다르면 각 거래의 ㎡당 단가에 대상 전용면적을 곱한다.
+    # 중앙값을 낸 뒤에만 1원 미만을 버린다. 짝수 건의 평균에도 부동소수점을 거치지 않는다.
+    amounts = (_positive(trade.amount) * 10_000 * target / trade.area for trade in selected)
+    basis = "동일 전용면적" if selected[0].area == target else "전용면적 ±10% ㎡당 환산"
+    return replace(
+        result, market_status="checked", market_price=int(median(amounts)),
+        market_date=max(trade.when for trade in selected), trade_count=len(selected),
+        market_source=f"{result.market_source}({months}개월 · {basis} 중앙값)",
+    )
+
+
 def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snapshot,
             building: str, *, approved: date | None = None) -> Snapshot:
     service, name = _SALES[use]
@@ -339,70 +368,89 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
     jibun = ("산" if address.mountain else "") + str(int(address.bun))
     if int(address.ji):
         jibun += f"-{int(address.ji)}"
-    deals = []
-    apartment_ids = set()
-    month = day.replace(day=1)
+    building = building.replace(" ", "")
     # 이름 없는 단일 주건축물은 사용승인연도를 추가로 대조한다.
     if not building and (use != "다세대주택" or approved is None):
         return result
-    trade_names = set()
-    # 한 단계의 모든 월·페이지가 성공해야 중앙값을 확정한다.
-    windows = (3, 6, 12) if use in ("오피스텔", "다세대주택") else (3,)
+    if not result.area_m2:
+        return result
+    target = Fraction(result.area_m2)
+    exact: list[_Trade] = []
+    nearby: list[_Trade] = []
+    uncertain = False
+    month = day.replace(day=1)
+    windows = (3, 6, 12)
     for months in range(1, windows[-1] + 1):
         params = {"LAWD_CD": address.adm_cd[:5], "DEAL_YMD": month.strftime("%Y%m")}
         for row in _pages(fetch, url, params):
             if row.get("cdealType") or row.get("cdealDay"):
                 continue
-            if (row.get("sggCd") != params["LAWD_CD"] or row.get("umdNm") != address.emd_nm
-                    or row.get("jibun", "").replace(" ", "") != jibun):
+            if ((row.get("sggCd") and row["sggCd"] != params["LAWD_CD"])
+                    or (row.get("umdNm") and row["umdNm"] != address.emd_nm)
+                    or (row.get("jibun") and row["jibun"].replace(" ", "") != jibun)):
+                continue
+            # 대상 필지일 수 있는 행을 대조하지 못했다면 정상 0건으로 확정할 수 없다.
+            if not all(row.get(k) for k in ("sggCd", "umdNm", "jibun")):
+                uncertain = True
                 continue
             if row.get("umdCd") and row["umdCd"] != address.adm_cd[5:]:
+                uncertain = True
                 continue
             # 아파트 상세 응답의 별도 본·부번도 지번과 일치해야 한다. 0000은 부번 0이다.
             if use == "아파트" and any(
                 row.get(key) and (not re.fullmatch(r"[0-9]{1,4}", row[key]) or int(row[key]) != int(expected))
                 for key, expected in (("bonbun", address.bun), ("bubun", address.ji))
             ):
+                uncertain = True
                 continue
             if row.get("aptDong") and _label(row["aptDong"], "동") != address.dong:
+                if not address.dong:
+                    uncertain = True
                 continue
-            if row.get("houseType") and row["houseType"] not in (use, use.removesuffix("주택")):
+            # 연립·다세대는 같은 API에 실리므로 응답의 주택유형까지 대조한다.
+            kind = row.get("houseType")
+            if service == "RHTrade2" and kind not in ("연립주택", "다세대주택", "연립", "다세대"):
+                uncertain = True
+                continue
+            if kind and kind not in (use, use.removesuffix("주택")):
                 continue
             trade_name = row.get(name, "").replace(" ", "")
             if building:
-                if trade_name != building.replace(" ", ""):
+                if not trade_name:
+                    uncertain = True
                     continue
-            elif (row.get("houseType") not in ("다세대", "다세대주택")
-                  or row.get("buildYear") != str(approved.year)):
+                if trade_name != building:
+                    continue
+            elif row.get("buildYear") != str(approved.year):
+                if not re.fullmatch(r"[0-9]{4}", row.get("buildYear", "")):
+                    uncertain = True
                 continue
-            if _area(row["excluUseAr"]) != result.area_m2:
+            area = Fraction(_area(row["excluUseAr"]))
+            if abs(area - target) * 10 > target:
                 continue
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}",
+                                f"{row['dealYear']}-{row['dealMonth']}-{row['dealDay']}"):
+                raise ValueError
             when = date(int(row["dealYear"]), int(row["dealMonth"]), int(row["dealDay"]))
-            if month <= when <= day and when.month == month.month:
-                if not building:
-                    if when < approved:
-                        continue
-                    if trade_name:
-                        trade_names.add(trade_name)
-                        if len(trade_names) > 1:
-                            _LOG.info("market api=RHTrade2 outcome=ambiguous_names")
-                            return result
-                # 두 해제 필드가 모두 누락된 표본은 공백 응답과 구분한다. 일부만 집계하지 않는다.
-                if "cdealType" not in row and "cdealDay" not in row:
-                    raise ValueError
-                if use == "아파트" and row.get("aptSeq"):
-                    apartment_ids.add(row["aptSeq"])
-                    if len(apartment_ids) > 1:
-                        return result
-                deals.append((when, _positive(row["dealAmount"]) * 10_000))
+            if when.replace(day=1) != month:
+                uncertain = True
+                continue
+            if when > day or (approved and when < approved):
+                continue
+            identity = row.get("aptSeq", "") if use == "아파트" else trade_name
+            candidates = exact if area == target else nearby
+            candidates.append(_Trade(when, area, row.get("dealAmount", ""), identity,
+                                     "cdealType" in row or "cdealDay" in row))
+        # 한 단계의 모든 월·페이지가 성공해야 확정하고, 다음 단계에서는 아직 조회하지 않은 월만 읽는다.
         if months in windows:
-            result = replace(result, market_source=f"국토교통부 {use} 매매 실거래가({months}개월 비교 중앙값)")
-            if deals:
-                return replace(result, market_status="checked", market_price=int(median(p for _, p in deals)),
-                               market_date=max(d for d, _ in deals), trade_count=len(deals))
+            if exact or nearby:
+                return _summarize(result, months, target, exact or nearby)
             _LOG.info("market api=%s months=%d outcome=no_match", service, months)
         month = (month - timedelta(days=1)).replace(day=1)
-    return result
+    if uncertain:
+        return result
+    return replace(result, market_no_match=True,
+                   market_source=f"{result.market_source}(12개월 · 전용면적 ±10% 내 비교 거래 0건)")
 
 
 _UNAVAILABLE = (OSError, HTTPException)
@@ -546,10 +594,10 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
         _LOG.info("market api=trade outcome=no_building_name")
         # 전유부 식별자로 확인한 공시가격은 유지한다.
         return result
-    result = replace(result, market_source=f"국토교통부 {use} 매매 실거래가(3개월 비교 중앙값)")
+    result = replace(result, market_source=f"국토교통부 {use} 매매 실거래가")
     try:
         compared = _trades(fetch, address, as_of, use, result, building, approved=approved)
-        if basis and compared.market_status == "checked":
+        if basis and (compared.market_status == "checked" or compared.market_no_match):
             return replace(compared, market_source=f"{compared.market_source} · {basis}")
         return compared
     except _UNAVAILABLE:

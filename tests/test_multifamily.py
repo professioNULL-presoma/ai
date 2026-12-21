@@ -121,9 +121,10 @@ def test_extension_uses_complete_window_and_no_partial_prices():
     assert data.market_status == "missing" and data.market_price is None and len(months) == 6
 
 
-def test_rowhouse_keeps_original_limit():
+def test_rowhouse_finishes_all_months_before_no_match():
     data, calls = compare(home=dict(HOME, mainPurpsCdNm="연립주택", bldNm="샘플빌"), sales={})
-    assert calls == ["202601", "202512", "202511"] and data.market_price is None
+    assert len(calls) == len(set(calls)) == 12 and calls[-1] == "202502"
+    assert data.market_no_match and data.market_price is None
 
 
 def test_default_client_allows_title_endpoint_without_transmitting_unit_or_key_in_logs(monkeypatch, caplog):

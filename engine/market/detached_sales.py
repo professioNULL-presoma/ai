@@ -45,10 +45,9 @@ def _similar(value: str, target: Decimal) -> bool:
     return bool(value) and abs(_area(value) - target) * 10 <= target
 
 
-def _trade(row: _Row, month: date, as_of: date, total: Decimal, land: Decimal) -> tuple[date, int] | None:
+def _comparable_date(row: _Row, total: Decimal, land: Decimal) -> date | None:
     # 국토부 주택 매매 공개 대상은 일체 거래다. 별도 지분 표시가 들어와도 사용하지 않는다.
-    if (row.get("cdealType") or row.get("cdealDay") or row.get("shareDealingType")
-            or "지분" in row.get("dealingGbn", "")):
+    if row.get("shareDealingType") or "지분" in row.get("dealingGbn", ""):
         return None
     if (not _similar(row.get("totalFloorAr", ""), total)
             or not _similar(row.get("plottageAr", ""), land)):
@@ -56,12 +55,7 @@ def _trade(row: _Row, month: date, as_of: date, total: Decimal, land: Decimal) -
     if not re.fullmatch(r"[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}",
                         f"{row['dealYear']}-{row['dealMonth']}-{row['dealDay']}"):
         raise ValueError
-    when = date(int(row["dealYear"]), int(row["dealMonth"]), int(row["dealDay"]))
-    if when.replace(day=1) != month or when > as_of:
-        return None
-    if "cdealType" not in row and "cdealDay" not in row:
-        raise ValueError
-    return when, _positive(row["dealAmount"]) * 10_000
+    return date(int(row["dealYear"]), int(row["dealMonth"]), int(row["dealDay"]))
 
 
 def lookup(address: "Address", as_of: date, *, house_type: str, total_area_m2: Decimal,
@@ -77,17 +71,35 @@ def lookup(address: "Address", as_of: date, *, house_type: str, total_area_m2: D
         fetch = _remote()
     month = as_of.replace(day=1)
     deals = []
+    uncertain = False
     try:
         for months in range(1, _WINDOWS[-1] + 1):
             params = {"LAWD_CD": address.adm_cd[:5], "DEAL_YMD": month.strftime("%Y%m")}
             for row in _pages(fetch, URL, params):
-                if (row.get("sggCd") != params["LAWD_CD"] or row.get("umdNm") != locality
-                        or (row.get("umdCd") and row["umdCd"] != address.adm_cd[5:])
-                        or _TYPES.get(row.get("houseType")) != kind):
+                if row.get("cdealType") or row.get("cdealDay"):
                     continue
-                deal = _trade(row, month, as_of, total_area_m2, land_area_m2)
-                if deal:
-                    deals.append(deal)
+                if not row.get("sggCd") or not row.get("umdNm"):
+                    uncertain = True
+                    continue
+                if row["sggCd"] != params["LAWD_CD"] or row["umdNm"] != locality:
+                    continue
+                if (row.get("umdCd") and row["umdCd"] != address.adm_cd[5:]) or not row.get("houseType"):
+                    uncertain = True
+                    continue
+                if _TYPES.get(row["houseType"]) != kind:
+                    continue
+                if not row.get("totalFloorAr") or not row.get("plottageAr"):
+                    uncertain = True
+                    continue
+                when = _comparable_date(row, total_area_m2, land_area_m2)
+                if when is None:
+                    continue
+                if when.replace(day=1) != month:
+                    uncertain = True
+                elif when <= as_of:
+                    if "cdealType" not in row and "cdealDay" not in row:
+                        raise ValueError
+                    deals.append((when, _positive(row["dealAmount"]) * 10_000))
             if months in _WINDOWS:
                 if deals:
                     prices = sorted(price for _, price in deals)
@@ -101,4 +113,5 @@ def lookup(address: "Address", as_of: date, *, house_type: str, total_area_m2: D
         return DetachedSales()
     except _UNREADABLE:
         return DetachedSales(status="unreadable")
-    return DetachedSales(months=_WINDOWS[-1])
+    # 12개월 완료 표시는 빈 표본이 확실한 경우에만 참고 가격으로 연결된다.
+    return DetachedSales() if uncertain else DetachedSales(months=_WINDOWS[-1])
