@@ -188,6 +188,7 @@ def test_hub_number_only_accepts_integer_won():
 
 def test_unconfigured_and_no_secret_output(monkeypatch, caplog, capsys, tmp_path):
     monkeypatch.chdir(tmp_path)
+    caplog.set_level("INFO", logger="engine.market.public_data")
     monkeypatch.delenv("DATA_GO_KR_SERVICE_KEY", raising=False)
     assert lookup(ADDRESS, DAY) == Snapshot()
 
@@ -195,10 +196,12 @@ def test_unconfigured_and_no_secret_output(monkeypatch, caplog, capsys, tmp_path
         raise OSError("dummy-untrusted-value")
 
     assert lookup(ADDRESS, DAY, fetch=fail) == Snapshot()
-    assert not caplog.records and capsys.readouterr() == ("", "")
+    assert capsys.readouterr() == ("", "")
+    assert "outcome=no_key" in caplog.text and "dummy-untrusted-value" not in caplog.text
 
 
-def test_default_client_encodes_once_without_logging(monkeypatch, caplog, capsys):
+def test_default_client_encodes_once_without_logging_secrets(monkeypatch, caplog, capsys):
+    caplog.set_level("INFO", logger="engine.market.public_data")
     def serve(url, timeout):
         assert 0 < timeout <= 4
         parsed = urlsplit(url)
@@ -210,4 +213,39 @@ def test_default_client_encodes_once_without_logging(monkeypatch, caplog, capsys
     monkeypatch.setenv("DATA_GO_KR_SERVICE_KEY", "dummy%2B%2F%3D")
     monkeypatch.setattr("engine.market.public_data.build_opener", lambda _: SimpleNamespace(open=serve))
     assert lookup(ADDRESS, DAY).market_status == "checked"
-    assert not caplog.records and capsys.readouterr() == ("", "")
+    assert capsys.readouterr() == ("", "")
+    assert "elapsed_ms=" in caplog.text and "outcome=received" in caplog.text
+    assert not any(v in caplog.text for v in ("dummy", "99999", "serviceKey", "https:", "가상동", "샘플빌"))
+
+
+def test_public_key_dotenv_priority_and_error_classification(monkeypatch, tmp_path, caplog):
+    from urllib.error import HTTPError
+    from engine.market import public_data as pd
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DATA_GO_KR_SERVICE_KEY", raising=False)
+    (tmp_path / ".env").write_text("DATA_GO_KR_SERVICE_KEY=fixture-only", encoding="utf8")
+    caplog.set_level("INFO", logger=pd.__name__)
+    def serve(url, timeout):
+        assert parse_qs(urlsplit(url).query)["serviceKey"] == ["fixture-only"]
+        raise HTTPError(url, 503, "sensitive-marker", {}, None)
+    monkeypatch.setattr(pd, "build_opener", lambda _: SimpleNamespace(open=serve))
+    assert lookup(ADDRESS, DAY) == Snapshot()
+    assert "outcome=http_503" in caplog.text and "elapsed_ms=" in caplog.text
+    monkeypatch.setenv("DATA_GO_KR_SERVICE_KEY", "")
+    assert lookup(ADDRESS, DAY) == Snapshot()
+    assert "outcome=no_key" in caplog.text
+    assert not any(k in caplog.text for k in ("fixture-only", "serviceKey", "99999", "sensitive-marker"))
+
+
+def test_read_after_deadline_is_rejected_and_logged(monkeypatch, caplog):
+    from engine.market import public_data as pd
+    caplog.set_level("INFO", logger=pd.__name__)
+    now = [1.0]
+    def serve(url, timeout):
+        now[0] += 8.1
+        return BytesIO(xml(UNIT))
+    monkeypatch.setattr(pd, "monotonic", lambda: now[0])
+    monkeypatch.setenv("DATA_GO_KR_SERVICE_KEY", "fake")
+    monkeypatch.setattr(pd, "build_opener", lambda _: SimpleNamespace(open=serve))
+    assert lookup(ADDRESS, DAY) == Snapshot()
+    assert "outcome=budget_exhausted" in caplog.text

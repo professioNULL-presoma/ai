@@ -27,3 +27,11 @@
 - 가상 XML로 확인하는 명령은 `python -X utf8 -m pytest -q tests/test_public_data.py tests/test_hub_pages.py tests/test_hub_unit_identity.py tests/test_trade_matching.py tests/test_qa_public_data.py`다. 마지막 839페이지에만 가격이 있는 83,827행 사례는 가상 데이터로 검증했다.
 - 대단지의 전체 페이지를 읽을 때는 #20의 조회 스크립트가 반영된 뒤 로컬 대화형 터미널에서 `python -m scripts.check_market_sources --live --batch`를 사용한다. 입력 한 건당 공공데이터 호출은 재시도를 포함해 최대 1,300회이며 900초가 지나면 새 요청을 중단한다. 쿼터를 먼저 확인한다. 기본 서비스 경로에는 이 예산을 적용하지 않는다.
 - 2026-12-20 개발키로 건축HUB 공개 예시 13,446행을 135페이지에 걸쳐 읽었다. 그중 주건축물 전유부 조건에 맞은 4,307행은 세대 수와 다를 수 있다. 2026-11-30을 기준으로 비교 매매가 확인되는 공개 표본을 주택 유형별로 한 건씩 골랐고, 아파트는 대장 PK로 공동주택가격도 확인했다. 표본을 고른 방식상 일반 물건의 조회 성공률을 추정할 수 없다.
+
+## 운영 로그
+
+파이썬 INFO 로그에서 `market api=`로 필터링한다. `elapsed_ms`는 외부 요청 한 번에 걸린 밀리초다. `received`는 응답 수신을 뜻하며 거래가 확인됐다는 의미는 없다. 전유부·가격·매매는 8초 예산을 공유하며 Juso는 별도다. 수신 시점에 예산을 넘긴 응답은 버린다.
+
+- 호출 실패는 `no_key`, `http_상태코드`, `timeout`, `budget_exhausted`, `network_error`, `empty_response`로 구분한다.
+- 응답 판독과 대조 결과는 `service_error`, `invalid_response`, `no_rows`, `no_unique_unit`, `no_building_name`, `no_match`로 남긴다. 여러 페이지·기간의 로그 개수를 물건 수로 세지 않는다.
+- URL, 키, 조회 파라미터, 원문 응답, 예외 본문을 기록하지 않는다.

@@ -1,5 +1,6 @@
 """건축HUB 전유부와 호별 공동주택가격, 국토부 비교 매매를 별도로 조회한다."""
 
+import logging
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
@@ -10,10 +11,13 @@ from http.client import HTTPException
 from statistics import median
 from time import monotonic
 from typing import TYPE_CHECKING
+from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode
 from urllib.request import HTTPRedirectHandler, build_opener
 
 from app.config import Settings
+
+_LOG = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from engine.market.address import Address
@@ -60,20 +64,53 @@ def _remote(*, budget: float = 8, timeout: float = 4) -> _Fetch:
     allowed.update(_BASE + f"RTMSDataSvc{s}/getRTMSDataSvc{s}" for s, _ in _SALES.values())
 
     def fetch(url: str, params: _Row) -> bytes:
-        remaining = deadline - monotonic()
-        if not key or url not in allowed or remaining <= 0:
+        if url not in allowed:
             raise OSError
-        query = urlencode({**params, "serviceKey": unquote(key)})
-        with opener.open(f"{url}?{query}", timeout=min(remaining, timeout)) as response:
-            data = response.read(4_000_001)
-            if not data:
+        started = monotonic()
+        outcome = "network_error"
+        try:
+            remaining = deadline - started
+            if not key:
+                outcome = "no_key"
                 raise OSError
+            if remaining <= 0:
+                outcome = "budget_exhausted"
+                raise TimeoutError
+            query = urlencode({**params, "serviceKey": unquote(key)})
+            with opener.open(f"{url}?{query}", timeout=min(remaining, timeout)) as response:
+                data = response.read(4_000_001)
+            if monotonic() > deadline:
+                outcome = "budget_exhausted"
+                raise TimeoutError
+            if not data:
+                outcome = "empty_response"
+                raise OSError
+            outcome = "received"
             return data
+        except HTTPError as error:
+            outcome = f"http_{error.code}"
+            raise
+        except (TimeoutError, URLError) as error:
+            if outcome != "budget_exhausted" and isinstance(getattr(error, "reason", error), TimeoutError):
+                outcome = "timeout"
+            raise
+        finally:
+            _LOG.info("market api=%s elapsed_ms=%d outcome=%s", url.rsplit("/", 1)[-1],
+                      round((monotonic() - started) * 1000), outcome)
 
     return fetch
 
 
 def _pages(fetch: _Fetch, url: str, params: _Row) -> Iterator[_Row]:
+    # 로깅에는 정해진 서비스명만 사용한다. HTTP 성공과 실제 데이터 유무는 구분한다.
+    try:
+        yield from _read_pages(fetch, url, params)
+    except (ET.ParseError, ValueError, ArithmeticError, LookupError):
+        _LOG.info("market api=%s outcome=invalid_response", url.rsplit("/", 1)[-1])
+        raise
+
+
+def _read_pages(fetch: _Fetch, url: str, params: _Row) -> Iterator[_Row]:
     """한 페이지씩 읽는다. 소비자는 끝까지 읽은 뒤에만 계산 결과를 확정한다."""
     hub = url.startswith(_HUB)
     requested = 100 if hub else 1000
@@ -93,6 +130,7 @@ def _pages(fetch: _Fetch, url: str, params: _Row) -> Iterator[_Row]:
         if code is None and root.find("cmmMsgHeader") is None:
             raise ValueError
         if code not in {"00", "000", "0000"}:
+            _LOG.info("market api=%s outcome=service_error", url.rsplit("/", 1)[-1])
             raise OSError
         count = int(root.findtext("body/totalCount", ""))
         if count < 0 or (total is not None and count != total):
@@ -104,6 +142,7 @@ def _pages(fetch: _Fetch, url: str, params: _Row) -> Iterator[_Row]:
         if seen + len(items) > total or (not items and seen != total):
             raise ValueError
         if total == 0:
+            _LOG.info("market api=%s outcome=no_rows", url.rsplit("/", 1)[-1])
             return
         reported = root.findtext("body/numOfRows")
         if reported is not None:
@@ -320,6 +359,7 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None) -> S
         rows = _pages(fetch, _HUB + "getBrExposPubuseAreaInfo", lot)
         unit = _unit(rows, lot, address)
         if not unit or not unit.get("mgmBldrgstPk"):
+            _LOG.info("market api=getBrExposPubuseAreaInfo outcome=no_unique_unit")
             return result
         area = _area(unit["area"])
         use = unit["mainPurpsCdNm"]
@@ -336,11 +376,14 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None) -> S
             prices = _pages(fetch, _HUB + "getBrHsprcInfo", lot)
             road = _road(getattr(address, "road_address", "")) or _road(unit.get("newPlatPlc", ""))
             result = _public(prices, lot, unit, as_of, result, building, road)
+            if result.public_price is None:
+                _LOG.info("market api=getBrHsprcInfo outcome=no_match")
         except _UNAVAILABLE:
             pass
         except _UNREADABLE:
             result = replace(result, public_status="unreadable")
     if not building:
+        _LOG.info("market api=trade outcome=no_building_name")
         # 공시가격은 전유부 식별자로 연결하지만 매매는 같은 지번·면적만으로 특정할 수 없다.
         return result
     result = replace(result, market_source=f"국토교통부 {use} 매매 실거래가(3개월 비교 중앙값)")
