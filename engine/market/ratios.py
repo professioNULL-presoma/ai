@@ -3,6 +3,7 @@
 from decimal import Decimal
 from fractions import Fraction
 from math import floor, isfinite
+from typing import Literal
 from sys import float_info
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -111,13 +112,14 @@ def calculate(
     public_price: int | None = None, public_source: str | None = None, public_status: str | None = None,
     prior_deposits: int | None = None, debt_status: str | None = None,
     policy: RatioPolicy = RatioPolicy(), hug: HugInputs | None = None,
+    public_label: Literal["공시가격", "기준시가"] = "공시가격",
 ) -> list[ItemResult]:
     """금액은 원, 비율은 1이 100%다. 확인된 선순위 보증금이 없을 때만 0을 전달한다."""
     jeonse, senior = ItemId.JEONSE_RATIO, ItemId.SENIOR_DEBT_RATIO
     sale_source = (sale_source or "").strip()
     public_source = (public_source or "").strip()
     sale_basis = f"{_JEONSE} · {sale_source or '매매 시세 출처 미확인'}"
-    public_basis = f"집사 합산 비율 · {_REGISTRY} · {public_source or '공시가격 출처 미확인'}"
+    public_basis = f"집사 합산 비율 · {_REGISTRY} · {public_source or public_label + ' 출처 미확인'}"
     if not req.deposit or not _available(req.deposit, None):
         reason = "보증금 0원으로 금액 비교 대상이 없음" if not req.deposit else "표시 범위를 넘는 보증금 확인 필요"
         return [
@@ -144,13 +146,13 @@ def calculate(
         debt_note = "채권최고액 미확인" if debt is None else f"채권최고액 {debt:,}원"
         prior_note = "선순위 보증금 미확인" if prior is None else f"선순위 보증금 {prior:,}원"
         senior_item = _pending(
-            senior, public_basis, f"{debt_note}, {prior_note}. 합산하려면 두 금액과 공시가격 근거 필요",
+            senior, public_basis, f"{debt_note}, {prior_note}. 합산하려면 두 금액과 {public_label} 근거 필요",
             public_status, debt_status,
         )
     else:
         senior_item = _compare(
             senior, debt + prior + req.deposit, public_price, policy.senior_limit, public_basis,
             f"채권최고액 {debt:,}원, 선순위 보증금 {prior:,}원, 내 보증금 {req.deposit:,}원, "
-            f"공시가격 {public_price:,}원",
+            f"{public_label} {public_price:,}원",
         )
     return [sale_item, _guarantee(req, debt, debt_status, prior, hug), senior_item]
