@@ -214,6 +214,29 @@ def test_https_form_and_no_redirect(monkeypatch, status, reason):
     assert address.resolve(ROAD + " 101동 301호").reason == reason
 
 
+@pytest.mark.parametrize("short,full", [
+    ("부산시 가상구", "부산광역시 가상구"), ("부산 가상구", "부산광역시 가상구"),
+    ("서울시 가상구", "서울특별시 가상구"), ("세종시", "세종특별자치시"),
+    ("수원 가상구", "수원시 가상구"), ("경기 수원 가상구", "경기도 수원시 가상구"),
+    ("경기도 광주", "경기도 광주시"), ("광주시 북구", "광주광역시 북구"),
+])
+def test_region_expansion_only_before_the_road(short, full):
+    city, _, district = full.partition(" ")
+    row = dict(ROW, siNm=city, sggNm=district, roadAddrPart1=full+" 테스트로 101",
+               jibunAddr=full+" 가상동 42-3")
+    keywords = []
+    result = address.resolve(short+" 테스트로 101 A동 0301호",
+                             fetch=lambda term: keywords.append(term) or payload([row]))
+    assert keywords == [full+" 테스트로 101"]
+    assert result.reason == "unique" and (result.address.dong, result.address.ho) == ("A", "0301")
+
+
+def test_abbreviation_does_not_discard_conflicts_or_guess_ambiguous_city():
+    assert address.resolve("울산시 가상구 테스트로 101", fetch=lambda _: payload()).reason == "mismatch"
+    for raw in ("광주시 테스트로 101", "부산 부산광역시 가상구 테스트로 101", "부산시 가상구 테스트로 101 301"):
+        assert address.resolve(raw, fetch=lambda _: pytest.fail("외부 검색 금지")).reason == "invalid_input"
+
+
 def test_juso_dotenv_and_env_priority(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("JUSO_CONFM_KEY", raising=False)

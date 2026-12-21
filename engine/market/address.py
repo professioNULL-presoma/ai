@@ -48,8 +48,44 @@ class _Query:
 
 # 앞부분은 행정구역만 허용한다. 동·호가 도로명 앞에 있거나 '101동 301'이
 # 지번처럼 보이는 입력을 Juso로 보낸 뒤 거르는 것은 늦다.
-_REGION = (r"(?:[가-힣]+[시도군구읍면]|서울|부산|대구|인천|광주|대전|울산|세종|"
-           r"경기|강원|충북|충남|전북|전남|경북|경남|제주)")
+# 행정구역 앞에만 적용한다. 경기 광주시와 광주광역시는 구분한다.
+_METRO = {short + suffix: full
+          for short, full in {"서울": "서울특별시", "세종": "세종특별자치시",
+                              **{n: n + "광역시" for n in "부산 대구 인천 광주 대전 울산".split()}}.items()
+          for suffix in ("", "시")}
+_PROVINCES = {
+    "경기": "경기도", "강원": "강원특별자치도", "충북": "충청북도", "충남": "충청남도",
+    "전북": "전북특별자치도", "전남": "전라남도", "경북": "경상북도", "경남": "경상남도",
+    "제주": "제주특별자치도",
+}
+_CITIES = frozenset("""
+    수원 성남 의정부 안양 부천 광명 평택 동두천 안산 고양 과천 구리 남양주 오산 시흥 군포 의왕 하남
+    용인 파주 이천 안성 김포 화성 광주 양주 포천 여주 춘천 원주 강릉 동해 태백 속초 삼척 청주 충주 제천
+    천안 공주 보령 아산 서산 논산 계룡 당진 전주 군산 익산 정읍 남원 김제 목포 여수 순천 나주 광양
+    포항 경주 김천 안동 구미 영주 영천 상주 문경 경산 창원 진주 통영 사천 김해 밀양 거제 양산 제주 서귀포
+""".split())
+_REGION = r"[가-힣]+[시도군구읍면]"
+
+
+def _expand_region(line: str) -> str:
+    parts = line.split()
+    if len(parts) < 3:
+        return line
+    first = parts[0]
+    if first in ("광주", "광주시") and parts[1] not in {"동구", "서구", "남구", "북구", "광산구"}:
+        # 상위 도 또는 광역시의 구가 없으면 두 도시 중 하나로 바꾸지 않는다.
+        return ""
+    if first in _METRO:
+        parts[0] = _METRO[first]
+    elif first in _PROVINCES or first in _PROVINCES.values():
+        parts[0] = _PROVINCES.get(first, first)
+        if parts[1] in _CITIES:
+            parts[1] += "시"
+    elif first in _CITIES:
+        parts[0] += "시"
+    return " ".join(parts)
+
+
 _BASE = re.compile(
     rf"(?P<base>(?P<regions>(?:{_REGION} ){{0,5}}?)"
     r"(?:[가-힣0-9A-Za-z·.]+[로길]|[가-힣]+[동리읍면]|[가-힣]+(?: ?[0-9]+)?가) "
@@ -65,6 +101,7 @@ def _split(raw: str) -> _Query | None:
     if not isinstance(raw, str) or len(raw) > 200:
         return None
     line = " ".join(raw.split())
+    line = _expand_region(line)
     match = _BASE.match(line)
     if not match or re.search(r"[0-9A-Za-z][동호층]", match["base"]):
         return None
