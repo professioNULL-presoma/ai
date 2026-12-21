@@ -7,6 +7,7 @@ from engine.check import run_check
 from engine.market.address import local_unit, resolve
 from engine.market.public_data import Snapshot, lookup
 from engine.market.ratios import HugInputs, RatioPolicy
+from engine.market.whole_house import WholeHouseEvidence
 from engine.schema import CheckRequest, CheckResponse, ItemId
 
 
@@ -16,7 +17,7 @@ def _building(snapshot: Snapshot) -> registry.BuildingFacts | None:
     if snapshot.building_status != "checked":
         return registry.BuildingFacts(None, None)
     # 용도가 불명확하거나 위반 표시가 없으면 정상으로 추정하지 않는다.
-    residential = True if snapshot.building_use in {"아파트", "다세대주택", "연립주택"} else None
+    residential = True if snapshot.building_use in {"아파트", "다세대주택", "연립주택", "단독주택", "다가구주택"} else None
     return registry.BuildingFacts(snapshot.violation, residential)
 
 
@@ -39,6 +40,7 @@ def check_document(
     req: CheckRequest, document: dict, *, resolve_address=resolve, query=lookup,
     as_of: date | None = None, policy: RatioPolicy = RatioPolicy(),
     prior_deposits: int | None = None, hug: HugInputs | None = None,
+    whole_evidence: WholeHouseEvidence | None = None,
 ) -> CheckResponse:
     """가상 문서의 채권 상태와 대장 정보를 유지하며 실제 점수 집계를 검증한다."""
     resolution, snapshot = market.load_snapshot(req, resolve_address=resolve_address, query=query, as_of=as_of)
@@ -52,7 +54,7 @@ def check_document(
     def market_run(request, facts):
         return market.assess(
             request, facts, resolution, snapshot, policy=policy, prior_deposits=prior_deposits,
-            hug=hug, debt_status=debt_status,
+            hug=hug, debt_status=debt_status, whole_evidence=whole_evidence,
         ).items
 
     return run_check(req, registry_run=lambda _: (items, facts), market_run=market_run)

@@ -8,7 +8,7 @@ from engine.market.address import Resolution, resolve
 from engine.market.priority import priority_repayment
 from engine.market.public_data import Snapshot, lookup
 from engine.market.ratios import HugInputs, RatioPolicy, calculate
-
+from engine.market.whole_house import WholeHouseEvidence, calculate_whole_house
 from engine.schema import CheckRequest, ItemId, ItemResult, RegistryFacts
 
 ITEM_IDS = (
@@ -32,11 +32,12 @@ def inspect_market(
     query=lookup, as_of: date | None = None,
     policy: RatioPolicy = RatioPolicy(), prior_deposits: int | None = None,
     hug: HugInputs | None = None, debt_status: str | None = None,
+    whole_evidence: WholeHouseEvidence | None = None,
 ) -> Report:
     """별도로 확인한 내부 정보만 주입한다. 요청·응답의 외부 규격은 그대로 둔다."""
     resolution, snapshot = load_snapshot(req, resolve_address=resolve_address, query=query, as_of=as_of)
     return assess(req, facts, resolution, snapshot, policy=policy, prior_deposits=prior_deposits,
-                  hug=hug, debt_status=debt_status)
+                  hug=hug, debt_status=debt_status, whole_evidence=whole_evidence)
 
 
 def load_snapshot(
@@ -55,6 +56,7 @@ def assess(
     req: CheckRequest, facts: RegistryFacts, resolution: Resolution, snapshot: Snapshot, *,
     policy: RatioPolicy = RatioPolicy(), prior_deposits: int | None = None,
     hug: HugInputs | None = None, debt_status: str | None = None,
+    whole_evidence: WholeHouseEvidence | None = None,
 ) -> Report:
     addr = resolution.address
     if addr is None:
@@ -79,13 +81,36 @@ def assess(
     # 서류가 제거되면 이전 분석의 합계나 접수일을 재사용하지 않는다.
     if not req.registry_s3_key:
         debt_status = "missing"
-    items = calculate(
-        req, facts, sale_price=snapshot.market_price, public_price=snapshot.public_price,
-        sale_source=sale_source, public_source=public_source,
-        sale_status="unreadable" if unreadable else snapshot.market_status,
-        public_status="unreadable" if unreadable else snapshot.public_status,
-        prior_deposits=prior_deposits, policy=policy, hug=hug, debt_status=debt_status,
-    )
+    # 일반건축물대장의 가격은 한 호의 전세가율 분모로 사용하지 않는다.
+    house = snapshot.whole_house
+    if whole_evidence is not None or house is not None or snapshot.building_use in {"단독주택", "다가구주택"}:
+        valid = (house is not None and snapshot.building_status == "checked"
+                 and snapshot.building_use in {"단독주택", "다가구주택"})
+        sales = house.sales if valid else None
+        price = house.price if valid else None
+        basis = sales.source if sales else ""
+        if sales and sales.latest_date:
+            basis += f" · 최근 계약일 {sales.latest_date} · {sales.trade_count}건"
+        published = price.source if price else ""
+        if price and price.standard:
+            published += f" · 기준일 {price.standard}"
+        items = calculate_whole_house(
+            req, facts, building_id=house.building_id if valid else None, evidence=whole_evidence,
+            sale_price=sales.price if sales else None, sale_source=basis,
+            sale_status=sales.status if sales else snapshot.building_status,
+            public_price=price.amount if price else None, public_source=published,
+            public_status=price.status if price else snapshot.building_status,
+            policy=policy, hug=hug, debt_status="unreadable" if unreadable else debt_status,
+        )
+    else:
+        items = calculate(
+            req, facts, sale_price=snapshot.market_price, public_price=snapshot.public_price,
+            sale_source=sale_source, public_source=public_source,
+            sale_status="unreadable" if unreadable else snapshot.market_status,
+            public_status="unreadable" if unreadable else snapshot.public_status,
+            prior_deposits=prior_deposits, policy=policy, hug=hug, debt_status=debt_status,
+            public_label="기준시가" if snapshot.building_use == "오피스텔" else "공시가격",
+        )
     if debt_status in ("unreadable", "missing"):
         items.append(ItemResult(id=ItemId.PRIORITY_REPAYMENT, status=debt_status,
                                 evidence="말소되지 않은 담보물권과 접수일 확인 필요", source="등기부 을구"))
