@@ -21,9 +21,11 @@ def test_only_active_dates_as_of_contract(dates, expected):
         assert "계약일" in result.evidence
 
 
-@pytest.mark.parametrize("received,expected", [("2026-12-18", "checked"), ("2026-12-19", "missing")])
+@pytest.mark.parametrize("received,expected", [
+    ("2026-12-19", "checked"), ("2026-12-22", "checked"), ("2026-12-23", "missing"),
+])
 def test_receipt_must_be_within_reviewed_legal_range(received, expected):
-    req = CheckRequest(address="가상구 테스트로", contract_date="2026-12-20",
+    req = CheckRequest(address="가상구 테스트로", contract_date="2026-12-23",
                        deposit=10_000_000, monthly_rent=0)
     facts = RegistryFacts(senior_debt_total=10_000_000, mortgage_dates=[received])
     result = priority_repayment(req, facts, si_nm="부산광역시", sgg_nm="가상구", emd_nm="가상동")
