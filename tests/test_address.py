@@ -195,7 +195,8 @@ def test_network_failure_and_no_key_never_echo_raw_values(monkeypatch, capsys, c
 
 
 @pytest.mark.parametrize("status, reason", [(200, "unique"), (302, "unavailable"), (503, "unavailable")])
-def test_https_form_and_no_redirect(monkeypatch, status, reason):
+def test_https_form_and_no_redirect(monkeypatch, status, reason, caplog):
+    caplog.set_level("INFO", logger=address.__name__)
     monkeypatch.setenv("JUSO_CONFM_KEY", "test-only&+")
     class Connection:
         def __init__(self, host, timeout):
@@ -212,6 +213,9 @@ def test_https_form_and_no_redirect(monkeypatch, status, reason):
             pass
     monkeypatch.setattr(address, "HTTPSConnection", Connection)
     assert address.resolve(ROAD + " 101동 301호").reason == reason
+    assert "test-only" not in caplog.text and ROAD not in caplog.text
+    if status != 200:
+        assert f"outcome=http_{status}" in caplog.text
 
 
 @pytest.mark.parametrize("short,full", [
@@ -237,7 +241,7 @@ def test_abbreviation_does_not_discard_conflicts_or_guess_ambiguous_city():
         assert address.resolve(raw, fetch=lambda _: pytest.fail("외부 검색 금지")).reason == "invalid_input"
 
 
-def test_juso_dotenv_and_env_priority(monkeypatch, tmp_path):
+def test_juso_dotenv_and_private_logging(monkeypatch, tmp_path, caplog):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("JUSO_CONFM_KEY", raising=False)
     (tmp_path / ".env").write_text("JUSO_CONFM_KEY=fixture-only", encoding="utf8")
@@ -253,6 +257,9 @@ def test_juso_dotenv_and_env_priority(monkeypatch, tmp_path):
         def close(self):
             pass
     monkeypatch.setattr(address, "HTTPSConnection", Connection)
+    caplog.set_level("INFO", logger=address.__name__)
     assert address.resolve(ROAD).status == "checked"
     monkeypatch.setenv("JUSO_CONFM_KEY", "")
     assert address.resolve(ROAD).reason == "no_key"
+    assert "outcome=unique" in caplog.text and "outcome=no_key" in caplog.text
+    assert "elapsed_ms=" in caplog.text and "fixture-only" not in caplog.text and ROAD not in caplog.text

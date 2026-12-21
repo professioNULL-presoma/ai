@@ -1,13 +1,17 @@
 """Juso 도로명·지번 검색. 동·호는 외부 검색어에서 제외하고 내부 매칭에만 사용한다."""
 
 import json
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPSConnection
+from time import monotonic
 from urllib.parse import urlencode
 
 from app.config import Settings
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, repr=False)
@@ -160,6 +164,11 @@ class _NoKey(OSError):
     pass
 
 
+class _ResponseError(OSError):
+    def __init__(self, status: int):
+        self.status = status
+
+
 def _request(keyword: str) -> bytes:
     key = Settings().juso_confm_key.get_secret_value().strip()
     if not key:
@@ -175,7 +184,7 @@ def _request(keyword: str) -> bytes:
                            {"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"})
         response = connection.getresponse()
         if response.status != 200:
-            raise OSError
+            raise _ResponseError(response.status)
         return response.read(128_001)
     finally:
         connection.close()
@@ -246,6 +255,23 @@ def resolve(raw: str, *, fetch: Callable[[str], bytes] = _request) -> Resolution
     query = _split(raw)
     if not query:
         return Resolution("missing", "invalid_input")
+    started = monotonic()
+    try:
+        result = _resolve(query, fetch)
+        outcome = result.reason
+    except _NoKey:
+        result = Resolution("missing", "no_key")
+        outcome = result.reason
+    except (OSError, HTTPException) as error:
+        result = Resolution("missing", "unavailable")
+        outcome = "timeout" if isinstance(error, TimeoutError) else "network_error"
+        if isinstance(error, _ResponseError):
+            outcome = f"http_{error.status}"
+    _LOG.info("market api=juso elapsed_ms=%d outcome=%s", round((monotonic() - started) * 1000), outcome)
+    return result
+
+
+def _resolve(query: _Query, fetch: Callable[[str], bytes]) -> Resolution:
     try:
         body = fetch(query.base)
         if len(body) > 128_000:
@@ -263,9 +289,5 @@ def resolve(raw: str, *, fetch: Callable[[str], bytes] = _request) -> Resolution
         if not isinstance(rows, list) or len(rows) != 1:
             raise ValueError
         return _parse(rows[0], query)
-    except _NoKey:
-        return Resolution("missing", "no_key")
-    except (OSError, HTTPException):
-        return Resolution("missing", "unavailable")
     except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
         return Resolution("unreadable", "invalid_response")
