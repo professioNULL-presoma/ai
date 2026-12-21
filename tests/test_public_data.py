@@ -218,6 +218,49 @@ def test_default_client_encodes_once_without_logging_secrets(monkeypatch, caplog
     assert not any(v in caplog.text for v in ("dummy", "99999", "serviceKey", "https:", "가상동", "샘플빌"))
 
 
+@pytest.mark.parametrize("month,expected", [("202601", 3), ("202510", 6), ("202507", 12), (None, 12)])
+def test_officetel_uses_first_complete_window_only(month, expected):
+    calls = []
+    def fetch(url, params):
+        if url.endswith("getBrExposPubuseAreaInfo"):
+            return xml(dict(UNIT, mainPurpsCdNm="오피스텔"))
+        assert url.endswith("OffiTrade")
+        ym = params["DEAL_YMD"]
+        calls.append(ym)
+        item = dict(SALE, dealYear=ym[:4], dealMonth=ym[4:], offiNm="샘플빌")
+        if ym == month:
+            return xml(item)
+        if month == "202510" and ym == "202508":
+            return xml(dict(item, dealAmount="11,000"))
+        return xml(dict(item, cdealType="O"), dict(item, excluUseAr="59.89"), dict(item, offiNm="다른빌"))
+    result = lookup(ADDRESS, DAY, fetch=fetch)
+    assert len(set(calls)) == len(calls) == expected
+    assert f"({expected}개월" in result.market_source
+    assert result.market_price == (None if not month else 120_000_000 if month == "202510" else 130_000_000)
+    assert result.market_status == ("checked" if month else "missing")
+    assert result.public_price is None
+
+
+@pytest.mark.parametrize("bad,expected", [(False, "missing"), (True, "unreadable")])
+def test_officetel_does_not_use_partial_window_or_retry_earlier_months(bad, expected):
+    calls = []
+    def fetch(url, params):
+        if url.endswith("getBrExposPubuseAreaInfo"):
+            return xml(dict(UNIT, mainPurpsCdNm="오피스텔"))
+        ym = params["DEAL_YMD"]
+        calls.append(ym)
+        if ym == "202510":
+            return xml(dict(SALE, dealYear="2025", dealMonth="10", offiNm="샘플빌"))
+        if ym == "202509":
+            if bad:
+                return b"<invalid>"
+            raise TimeoutError
+        return xml()
+    result = lookup(ADDRESS, DAY, fetch=fetch)
+    assert result.market_status == expected and result.market_price is None
+    assert calls == ["202601", "202512", "202511", "202510", "202509"]
+
+
 def test_public_key_dotenv_priority_and_error_classification(monkeypatch, tmp_path, caplog):
     from urllib.error import HTTPError
     from engine.market import public_data as pd

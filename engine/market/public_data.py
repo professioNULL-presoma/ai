@@ -301,7 +301,9 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
     deals = []
     apartment_ids = set()
     month = day.replace(day=1)
-    for _ in range(3):
+    # 한 단계의 모든 월·페이지가 성공해야 중앙값을 확정한다.
+    windows = (3, 6, 12) if use in ("오피스텔", "다세대주택") else (3,)
+    for months in range(1, windows[-1] + 1):
         params = {"LAWD_CD": address.adm_cd[:5], "DEAL_YMD": month.strftime("%Y%m")}
         for row in _pages(fetch, url, params):
             if row.get("cdealType") or row.get("cdealDay"):
@@ -335,11 +337,14 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
                     if len(apartment_ids) > 1:
                         return result
                 deals.append((when, _positive(row["dealAmount"]) * 10_000))
+        if months in windows:
+            result = replace(result, market_source=f"국토교통부 {use} 매매 실거래가({months}개월 비교 중앙값)")
+            if deals:
+                return replace(result, market_status="checked", market_price=int(median(p for _, p in deals)),
+                               market_date=max(d for d, _ in deals), trade_count=len(deals))
+            _LOG.info("market api=%s months=%d outcome=no_match", service, months)
         month = (month - timedelta(days=1)).replace(day=1)
-    if not deals:
-        return result
-    return replace(result, market_status="checked", market_price=int(median(p for _, p in deals)),
-                   market_date=max(d for d, _ in deals), trade_count=len(deals))
+    return result
 
 
 _UNAVAILABLE = (OSError, HTTPException)
