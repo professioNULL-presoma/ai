@@ -186,7 +186,8 @@ def test_hub_number_only_accepts_integer_won():
     assert lookup(ADDRESS, DAY, fetch=responses(prices=partial)).public_status == "unreadable"
 
 
-def test_unconfigured_and_no_secret_output(monkeypatch, caplog, capsys):
+def test_unconfigured_and_no_secret_output(monkeypatch, caplog, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("DATA_GO_KR_SERVICE_KEY", raising=False)
     assert lookup(ADDRESS, DAY) == Snapshot()
 

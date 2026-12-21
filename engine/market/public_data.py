@@ -1,6 +1,5 @@
 """건축HUB 전유부와 호별 공동주택가격, 국토부 비교 매매를 별도로 조회한다."""
 
-import os
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Iterator
@@ -13,6 +12,8 @@ from time import monotonic
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlencode
 from urllib.request import HTTPRedirectHandler, build_opener
+
+from app.config import Settings
 
 if TYPE_CHECKING:
     from engine.market.address import Address
@@ -52,7 +53,7 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _remote(*, budget: float = 8, timeout: float = 4) -> _Fetch:
-    key = os.getenv("DATA_GO_KR_SERVICE_KEY", "").strip()
+    key = Settings().data_go_kr_service_key.get_secret_value().strip()
     deadline = monotonic() + budget
     opener = build_opener(_NoRedirect)
     allowed = {_HUB + "getBrExposPubuseAreaInfo", _HUB + "getBrHsprcInfo"}

@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -29,6 +30,9 @@ class Settings(BaseSettings):
     # 단계별 LLM 호출 제한 시간. 가상 계약서 2쪽 실측(조건 정리 17초, 검토 55초)의 약 3~5배
     llm_extract_timeout_sec: int = 90
     llm_review_timeout_sec: int = 180
+
+    # 공공데이터포털 (건축HUB·실거래가)
+    data_go_kr_service_key: SecretStr = SecretStr("")
 
     # S3
     aws_region: str = "ap-northeast-2"
