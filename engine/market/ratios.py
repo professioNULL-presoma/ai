@@ -3,8 +3,8 @@
 from decimal import Decimal
 from fractions import Fraction
 from math import floor, isfinite
-from typing import Literal
 from sys import float_info
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -65,6 +65,40 @@ def _compare(item_id: ItemId, numerator: int, denominator: int, limit: Decimal |
     )
 
 
+def _reference_ratio(
+    amount: int, description: str, *, price: int, label: str, source: str, priority: str,
+) -> ItemResult:
+    """140%는 참고 금액에만 적용한다. 호별 전세가율 값과 비교 기준을 비워 둔다."""
+    # 원 단위 가격 × 7/5를 정확히 표시하고 비율을 구한 뒤에만 소수점 둘째 자리로 반올림한다.
+    won, tenths = divmod(price * 14, 10)
+    reference = f"{won:,}" + (f".{tenths}" if tenths else "")
+    percent = round(Fraction(amount * 10_000 * 5, price * 7))
+    return _pending(
+        ItemId.JEONSE_RATIO, f"집사 참고 비율 · {source} · {_HUG}",
+        f"12개월간 비교 매매 0건. {label} {price:,}원 × 140% = 참고 주택가격 {reference}원. "
+        f"{description}의 참고 비율 {percent // 100}.{percent % 100:02d}% (점수 제외). "
+        f"보증 심사 시 {priority} 적용 순위와 감정평가서 우선 적용 여부를 확인하세요.",
+    )
+
+
+def _can_reference(
+    sale_no_match: bool, sale_price: int | None, sale_status: str | None,
+    public_price: int | None, public_source: str, public_status: str | None,
+) -> bool:
+    # 미확보 상태만으로는 정상 0건과 통신·식별 실패를 구분할 수 없다.
+    return (sale_no_match is True and sale_price is None and sale_status == ItemStatus.MISSING
+            and public_status == ItemStatus.CHECKED and _available(public_price, public_status)
+            and bool(public_price) and bool(public_source))
+
+
+_UNIT_PRIORITY = {
+    "아파트": "KB·한국부동산원 시세",
+    "오피스텔": "KB시세 하위평균가",
+    "연립주택": "공동주택가격",
+    "다세대주택": "공동주택가격",
+}
+
+
 def _guarantee(req: CheckRequest, debt: int | None, debt_status: str | None,
                prior: int | None, hug: HugInputs | None) -> ItemResult:
     item = ItemId.GUARANTEE_INSURANCE
@@ -99,10 +133,12 @@ def _guarantee(req: CheckRequest, debt: int | None, debt_status: str | None,
                 "선순위 담보채권이 적용 주택가격의 60%를 초과해 별도 확인 필요"
             ),
         )
+    difference = req.deposit - limit
+    comparison = f"{difference:,}원 초과" if difference > 0 else "이내"
     return ItemResult(
         id=item, status=ItemStatus.CHECKED, value=req.deposit, threshold=limit,
         passed=req.deposit <= limit, source=source,
-        evidence=f"{evidence}. 보증금 {req.deposit:,}원과 한도 {limit:,}원 비교. 기타 심사 요건은 별도 확인",
+        evidence=f"{evidence}. 보증금 {req.deposit:,}원은 한도 {limit:,}원 {comparison}. 기타 심사 요건은 별도 확인",
     )
 
 
@@ -113,11 +149,14 @@ def calculate(
     prior_deposits: int | None = None, debt_status: str | None = None,
     policy: RatioPolicy = RatioPolicy(), hug: HugInputs | None = None,
     public_label: Literal["공시가격", "기준시가"] = "공시가격",
+    building_use: str | None = None, sale_no_match: bool = False,
 ) -> list[ItemResult]:
     """금액은 원, 비율은 1이 100%다. 확인된 선순위 보증금이 없을 때만 0을 전달한다."""
     jeonse, senior = ItemId.JEONSE_RATIO, ItemId.SENIOR_DEBT_RATIO
     sale_source = (sale_source or "").strip()
     public_source = (public_source or "").strip()
+    if building_use in _UNIT_PRIORITY:
+        public_label = "기준시가" if building_use == "오피스텔" else "공시가격"
     sale_basis = f"{_JEONSE} · {sale_source or '매매 시세 출처 미확인'}"
     public_basis = f"집사 합산 비율 · {_REGISTRY} · {public_source or public_label + ' 출처 미확인'}"
     if not req.deposit or not _available(req.deposit, None):
@@ -133,6 +172,17 @@ def calculate(
             jeonse, req.deposit, sale_price, policy.jeonse_limit, sale_basis,
             f"보증금 {req.deposit:,}원{note}, 매매 시세 {sale_price:,}원",
         )
+    elif (building_use in _UNIT_PRIORITY and public_price is not None
+          and _can_reference(sale_no_match, sale_price, sale_status, public_price, public_source, public_status)):
+        note = " (월세 제외)" if req.monthly_rent else ""
+        sale_item = _reference_ratio(
+            req.deposit, f"내 보증금 {req.deposit:,}원{note}", price=public_price, label=public_label,
+            source=f"{sale_source} · {public_source}" if sale_source else public_source,
+            priority=_UNIT_PRIORITY[building_use],
+        )
+    elif sale_no_match is True and sale_status == ItemStatus.MISSING and sale_price is None:
+        sale_item = _pending(jeonse, sale_basis, f"12개월간 비교 매매 0건. 주택 유형과 {public_label} 확인 필요",
+                             public_status)
     else:
         sale_item = _pending(jeonse, sale_basis, "매매 시세와 출처 확인 필요", sale_status)
 

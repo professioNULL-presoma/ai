@@ -21,6 +21,8 @@
 | `senior_debt_ratio` | 건물과 부속토지의 개별주택가격 | 합산액을 공시가격으로 나눈다. `RatioPolicy.senior_limit` 미설정 시 값만 남기고 점수에서 제외한다. |
 | `guarantee_insurance` | 신청일과 적용순위를 확인한 `HugInputs.house_price` | 신규 반환보증의 금액 한도와 내 보증금을 비교한다. 이 결과는 가입 여부를 결정하지 않는다. |
 
+비교 매매를 12개월간 정상 조회해도 0건인 경우에만 `sale_no_match=True`를 전달한다. 이때 건물과 부속토지의 개별주택가격과 출처가 확인되면 합산액 ÷ (개별주택가격 × 140%)을 `jeonse_ratio.evidence`에 표시한다. 건물 식별이나 선순위 보증금 확인이 불완전하면 이 비율도 보류한다. 다른 호의 금액을 빼고 내 보증금만 건물 가격과 비교하지 않는다. 선순위 합산 비율과 보증 한도의 계산은 그대로 유지한다.
+
 ## 신규 반환보증의 추가 조건
 
 [HUG 상품개요의 보증한도·단독주택 추가 확인사항·주택가격 산정기준](https://www.khug.or.kr/hug/web/ig/dr/igdr000001.jsp?tabMenu=Y)과 [2026년 HUG 업무안내 71~72쪽](https://www.khug.or.kr/ebook_2026/catImage/3/khug_2026.pdf#page=77)을 참고했다.
@@ -38,5 +40,5 @@
 저장소 루트에서 가상 자료의 1원 경계와 미확인·불일치 처리를 검증한다.
 
 ```sh
-python -X utf8 -m pytest -q tests/test_whole_house.py tests/test_ratios.py tests/test_qa_ratios.py
+python -X utf8 -m pytest -q tests/test_whole_house.py tests/test_reference_price.py tests/test_ratios.py tests/test_qa_ratios.py
 ```

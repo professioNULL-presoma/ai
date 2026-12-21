@@ -11,9 +11,11 @@ from engine.market.ratios import (
     _HUG,
     _REGISTRY,
     _available,
+    _can_reference,
     _compare,
     _guarantee,
     _pending,
+    _reference_ratio,
     HugInputs,
     RatioPolicy,
 )
@@ -76,6 +78,7 @@ def calculate_whole_house(
     req: CheckRequest, facts: RegistryFacts, *,
     building_id: str | None, evidence: WholeHouseEvidence | None = None,
     sale_price: int | None = None, sale_source: str | None = None, sale_status: str | None = None,
+    sale_no_match: bool = False,
     public_price: int | None = None, public_source: str | None = None, public_status: str | None = None,
     debt_status: str | None = None, policy: RatioPolicy = RatioPolicy(), hug: HugInputs | None = None,
 ) -> list[ItemResult]:
@@ -117,7 +120,15 @@ def calculate_whole_house(
         # 비교 거래는 참고 금액이다. 응답의 전세가율 값과 기준에는 절대 넣지 않는다.
         pct = round(Fraction(total * 10_000, sale_price))
         unit_note += f". {amounts}. 건물 매매 비교가격 {sale_price:,}원 대비 {pct // 100}.{pct % 100:02d}%"
-    sale_item = _pending(jeonse, sale_basis, unit_note, sale_status)
+        sale_item = _pending(jeonse, sale_basis, unit_note, sale_status)
+    elif (public_price is not None
+          and _can_reference(sale_no_match, sale_price, sale_status, public_price, public_source, public_status)):
+        sale_item = _reference_ratio(
+            total, f"{unit_note}. {amounts}", price=public_price, label="개별주택가격",
+            source=f"{sale_basis} · {public_basis}", priority="개별주택가격",
+        )
+    else:
+        sale_item = _pending(jeonse, sale_basis, unit_note, sale_status)
     if public_price and public_source and _available(public_price, public_status):
         senior_item = _compare(senior, total, public_price, policy.senior_limit,
                                public_basis, f"{amounts}. 개별주택가격 {public_price:,}원")
