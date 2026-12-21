@@ -1,4 +1,4 @@
-"""건축HUB 전유부와 호별 공동주택가격, 국토부 비교 매매를 별도로 조회한다."""
+"""대장에서 확인한 주택 유형에 따라 호별 가격과 건물 전체 가격을 분리한다."""
 
 import logging
 import re
@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from http.client import HTTPException
+from itertools import chain
 from statistics import median
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -21,6 +22,8 @@ _LOG = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from engine.market.address import Address
+    from engine.market.detached_sales import DetachedSales
+    from engine.market.individual import Price
 
 _BASE = "https://apis.data.go.kr/1613000/"
 _HUB = _BASE + "BldRgstHubService/"
@@ -32,6 +35,15 @@ _SALES = {
 }
 _Row = dict[str, str]
 _Fetch = Callable[[str, _Row], bytes]
+
+
+@dataclass(frozen=True, repr=False)
+class WholeHouse:
+    building_id: str
+    total_area_m2: Decimal
+    land_area_m2: Decimal
+    sales: "DetachedSales"
+    price: "Price"
 
 
 @dataclass(frozen=True)
@@ -49,6 +61,7 @@ class Snapshot:
     public_price: int | None = None
     public_date: date | None = None
     public_source: str = "건축HUB 공동주택가격(전유부)"
+    whole_house: WholeHouse | None = None
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -61,6 +74,7 @@ def _remote(*, budget: float = 8, timeout: float = 4) -> _Fetch:
     deadline = monotonic() + budget
     opener = build_opener(_NoRedirect)
     allowed = {_HUB + "getBrExposPubuseAreaInfo", _HUB + "getBrHsprcInfo", _HUB + "getBrTitleInfo"}
+    allowed.add(_BASE + "RTMSDataSvcSHTrade/getRTMSDataSvcSHTrade")
     allowed.update(_BASE + f"RTMSDataSvc{s}/getRTMSDataSvc{s}" for s, _ in _SALES.values())
 
     def fetch(url: str, params: _Row) -> bytes:
@@ -395,18 +409,84 @@ _UNAVAILABLE = (OSError, HTTPException)
 _UNREADABLE = (ET.ParseError, ValueError, ArithmeticError, LookupError)
 
 
-def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None) -> Snapshot:
+def _house_type(title: _Row) -> str | None:
+    if title.get("mainPurpsCdNm") != "단독주택":
+        return None
+    detail = re.sub(r"\s+", "", title.get("etcPurps", ""))
+    families = title.get("fmlyCnt", "")
+    multi = re.fullmatch(r"(?:단독주택\(다가구(?:주택)?\)|다가구(?:주택)?)(?:\(([0-9]+)가구\))?", detail)
+    if multi:
+        if not re.fullmatch(r"[1-9][0-9]*", families) or (multi[1] and multi[1] != families):
+            return None
+        return "다가구주택"
+    if detail in {"단독주택", "단독주택(단독주택)", "주택", "농가주택"} and families == "1":
+        return "단독주택"
+    return None
+
+
+def _house(address: "Address", day: date, lot: _Row, fetch: _Fetch, price_fetch: _Fetch | None) -> Snapshot:
+    from engine.market import detached_sales, individual
+
+    # 일반건축물대장(1/2)은 전유부와 달리 건물 한 동에 대한 자료다.
+    road = _road(getattr(address, "road_address", ""))
+    if not road:
+        return Snapshot()
+    rows = _pages(fetch, _HUB + "getBrTitleInfo", lot)
+    title = next(rows, None)
+    if (not title or next(rows, None) is not None or not _same_lot(title, lot)
+            or title.get("regstrGbCd") != "1" or title.get("regstrKindCd") != "2"
+            or title.get("mainAtchGbCd") != "0" or not title.get("mgmBldrgstPk")
+            or title.get("bylotCnt") != "0" or title.get("atchBldCnt") != "0"
+            or _road(title.get("newPlatPlc", "")) != road
+            or not _name_matches(title, address.building_name)):
+        return Snapshot()
+    if address.dong and _label(title.get("dongNm", ""), "동") != address.dong:
+        return Snapshot()
+    name = getattr(address, "requested_building", "").replace(" ", "")
+    if name and name != title.get("bldNm", "").replace(" ", ""):
+        return Snapshot()
+    use = _house_type(title)
+    approval = title.get("useAprDay")
+    if not use or not approval:
+        return Snapshot()
+    if not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", approval):
+        raise ValueError
+    approved = date.fromisoformat(approval)
+    if approved > day:
+        return Snapshot()
+    if not title.get("totArea") or not title.get("platArea"):
+        return Snapshot()
+    total, land = _area(title["totArea"]), _area(title["platArea"])
+    price = individual.lookup(address, day, total_area_m2=total, land_area_m2=land, fetch=price_fetch)
+    if price.standard and price.standard < approved:
+        # 같은 필지에 있던 이전 건물의 가격일 수 있다.
+        price = individual.Price(source=price.source)
+    sales = detached_sales.lookup(address, day, house_type=use, total_area_m2=total,
+                                  land_area_m2=land, fetch=fetch)
+    return Snapshot(building_status="checked", building_use=use, whole_house=WholeHouse(
+        title["mgmBldrgstPk"], total, land, sales, price,
+    ))
+
+
+def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
+           individual_fetch: _Fetch | None = None) -> Snapshot:
     """정규화된 주소로 조회한다. 금액은 원 단위, 시세는 비교 매매 표본의 중앙값."""
     result = Snapshot()
-    if not address.ho:
+    if not address.ho and not getattr(address, "road_address", ""):
         return result
     if fetch is None:
         fetch = _remote()
     lot = {"sigunguCd": address.adm_cd[:5], "bjdongCd": address.adm_cd[5:],
            "platGbCd": "1" if address.mountain else "0", "bun": address.bun, "ji": address.ji}
     try:
+        if not address.ho:
+            return _house(address, as_of, lot, fetch, individual_fetch)
         rows = _pages(fetch, _HUB + "getBrExposPubuseAreaInfo", lot)
-        unit = _unit(rows, lot, address)
+        first = next(rows, None)
+        if first is None:
+            return _house(address, as_of, lot, fetch, individual_fetch)
+        # 전유부가 있는데 호실이 불분명한 경우에는 일반대장 가격으로 대체하지 않는다.
+        unit = _unit(chain((first,), rows), lot, address)
         if not unit or not unit.get("mgmBldrgstPk"):
             _LOG.info("market api=getBrExposPubuseAreaInfo outcome=no_unique_unit")
             return result
@@ -445,7 +525,14 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None) -> S
             result = replace(result, market_status="unreadable")
         if requested and requested != building.replace(" ", ""):
             return Snapshot()
-    if use != "오피스텔":
+    if use == "오피스텔":
+        from engine.market import officetel
+
+        result = replace(result, public_source="국세청 오피스텔 기준시가")
+        if unit.get("flrGbCdNm") == "지상" and unit.get("flrNo"):
+            value = officetel.lookup(address, as_of, area_m2=area, building=building, floor=unit["flrNo"])
+            result = replace(result, public_price=value.amount, public_status=value.status, public_date=value.date)
+    else:
         try:
             prices = _pages(fetch, _HUB + "getBrHsprcInfo", lot)
             result = _public(prices, lot, unit, as_of, result, building, road)
