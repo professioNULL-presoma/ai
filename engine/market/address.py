@@ -1,12 +1,13 @@
 """Juso 도로명·지번 검색. 동·호는 외부 검색어에서 제외하고 내부 매칭에만 사용한다."""
 
 import json
-import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlencode
+
+from app.config import Settings
 
 
 @dataclass(frozen=True, repr=False)
@@ -118,10 +119,14 @@ def local_unit(raw: str) -> tuple[str | None, str | None] | None:
     return (query.floor, query.ho) if query is not None else None
 
 
+class _NoKey(OSError):
+    pass
+
+
 def _request(keyword: str) -> bytes:
-    key = os.getenv("JUSO_CONFM_KEY", "").strip()
+    key = Settings().juso_confm_key.get_secret_value().strip()
     if not key:
-        raise OSError
+        raise _NoKey
     # 키와 주소는 URL, 예외 메시지, 애플리케이션 로그에 남기지 않는다.
     payload = urlencode({
         "confmKey": key, "keyword": keyword, "resultType": "json",
@@ -204,8 +209,6 @@ def resolve(raw: str, *, fetch: Callable[[str], bytes] = _request) -> Resolution
     query = _split(raw)
     if not query:
         return Resolution("missing", "invalid_input")
-    if fetch is _request and not os.getenv("JUSO_CONFM_KEY", "").strip():
-        return Resolution("missing", "no_key")
     try:
         body = fetch(query.base)
         if len(body) > 128_000:
@@ -223,6 +226,8 @@ def resolve(raw: str, *, fetch: Callable[[str], bytes] = _request) -> Resolution
         if not isinstance(rows, list) or len(rows) != 1:
             raise ValueError
         return _parse(rows[0], query)
+    except _NoKey:
+        return Resolution("missing", "no_key")
     except (OSError, HTTPException):
         return Resolution("missing", "unavailable")
     except (ValueError, LookupError, TypeError, AttributeError, RecursionError):

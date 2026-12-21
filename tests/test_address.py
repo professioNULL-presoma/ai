@@ -182,7 +182,8 @@ def test_fail_closed(body, reason):
     assert result.status == ("unreadable" if reason == "invalid_response" else "missing")
 
 
-def test_network_failure_and_no_key_never_echo_raw_values(monkeypatch, capsys, caplog):
+def test_network_failure_and_no_key_never_echo_raw_values(monkeypatch, capsys, caplog, tmp_path):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("JUSO_CONFM_KEY", raising=False)
     assert address.resolve(ROAD).reason == "no_key"
     def timeout(_):
@@ -211,3 +212,24 @@ def test_https_form_and_no_redirect(monkeypatch, status, reason):
             pass
     monkeypatch.setattr(address, "HTTPSConnection", Connection)
     assert address.resolve(ROAD + " 101동 301호").reason == reason
+
+
+def test_juso_dotenv_and_env_priority(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("JUSO_CONFM_KEY", raising=False)
+    (tmp_path / ".env").write_text("JUSO_CONFM_KEY=fixture-only", encoding="utf8")
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+        def request(self, method, path, body, headers):
+            assert parse_qs(body)["confmKey"] == ["fixture-only"]
+        def getresponse(self):
+            response = BytesIO(payload())
+            response.status = 200
+            return response
+        def close(self):
+            pass
+    monkeypatch.setattr(address, "HTTPSConnection", Connection)
+    assert address.resolve(ROAD).status == "checked"
+    monkeypatch.setenv("JUSO_CONFM_KEY", "")
+    assert address.resolve(ROAD).reason == "no_key"

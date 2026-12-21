@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -8,6 +9,9 @@ class Settings(BaseSettings):
 
     app_env: str = "local"
     log_level: str = "INFO"
+
+    # 도로명주소 검색 (Juso)
+    juso_confm_key: SecretStr = SecretStr("")
 
     # OCR
     # 모델 이름을 직접 지정할 때 PaddleOCR의 lang 옵션은 무시되므로 인식 모델도 꼭 한국어로 지정
