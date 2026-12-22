@@ -1,10 +1,12 @@
 import json
 import logging
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from engine import registry, stub
+from engine.check import run_check
 from engine.schema import ItemStatus, RegistryFacts
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -12,6 +14,12 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def load(case: str) -> dict:
     return json.loads((FIXTURES / case / "request.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(autouse=True)
+def fixture_market(monkeypatch):
+    # 이 파일은 API 규격과 오류 응답을 확인한다. 실제 계산 경로는 test_service_market에서 검증한다.
+    monkeypatch.setattr("app.routers.check.run_check", partial(run_check, market_run=stub.fixture_market))
 
 
 @pytest.fixture

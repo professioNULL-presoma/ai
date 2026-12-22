@@ -75,7 +75,7 @@ def test_no_implicit_policy_or_prior_deposits():
 
 def test_public_entrypoint_does_not_fall_back_to_fixture(monkeypatch):
     req, _, facts, _ = inspect_case(0)
-    monkeypatch.delenv("JUSO_CONFM_KEY", raising=False)
+    monkeypatch.setenv("JUSO_CONFM_KEY", "")
     assert all(i.status == "missing" for i in market.run(req, facts))
 
 
@@ -163,7 +163,7 @@ def test_source_preflight_is_offline_and_redacted(monkeypatch, capsys):
     from scripts import check_market_sources as check
 
     monkeypatch.setenv("JUSO_CONFM_KEY", "private-test-marker")
-    monkeypatch.delenv("DATA_GO_KR_SERVICE_KEY", raising=False)
+    monkeypatch.setenv("DATA_GO_KR_SERVICE_KEY", "")
     monkeypatch.setattr(check, "resolve", lambda _: pytest.fail("unexpected lookup"))
     assert check.main([]) == 0
     assert check.main(["--live"]) == 2

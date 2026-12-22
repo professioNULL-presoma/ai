@@ -90,5 +90,5 @@ def market_inputs(index, mode="normal", *, configured=True):
         hug = HugInputs(house_price=price * 14_000, price_source="가상 적용가격", capital_area=False,
                         debt_confirmed=True, rent_conversion_rate="0.065") if mode == "normal" else None
         options = dict(policy=POLICY, prior_deposits=0, hug=hug)
-    return dict(as_of=DAY, resolve_address=partial(resolve, fetch=search), query=partial(lookup, fetch=data),
+    return dict(as_of=DAY, resolve_address=partial(resolve, fetch=search), query=partial(lookup, fetch=data, max_months=12),
                 **options)

@@ -5,20 +5,11 @@ from datetime import date
 from engine import market, registry
 from engine.check import run_check
 from engine.market.address import local_unit, resolve
-from engine.market.public_data import Snapshot, lookup
+from engine.market.public_data import lookup
+from engine.registry.building import from_snapshot
 from engine.market.ratios import HugInputs, RatioPolicy
 from engine.market.whole_house import WholeHouseEvidence
 from engine.schema import CheckRequest, CheckResponse, ItemId
-
-
-def _building(snapshot: Snapshot) -> registry.BuildingFacts | None:
-    if snapshot.building_status == "missing":
-        return None
-    if snapshot.building_status != "checked":
-        return registry.BuildingFacts(None, None)
-    # 용도가 불명확하거나 위반 표시가 없으면 정상으로 추정하지 않는다.
-    residential = True if snapshot.building_use in {"아파트", "다세대주택", "연립주택", "단독주택", "다가구주택"} else None
-    return registry.BuildingFacts(snapshot.violation, residential)
 
 
 def _conflicts(raw_address: str, document: dict) -> bool:
@@ -48,7 +39,7 @@ def check_document(
         document = {"status": "missing"}
     elif _conflicts(req.address, document):
         document = {"status": "unreadable"}
-    items, facts = registry.evaluate(req, document, building=_building(snapshot), recent_days=None)
+    items, facts = registry.evaluate(req, document, building=from_snapshot(snapshot), recent_days=None)
     debt_status = next(item.status for item in items if item.id == ItemId.PRIOR_MORTGAGE)
 
     def market_run(request, facts):

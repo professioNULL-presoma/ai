@@ -4,6 +4,8 @@ from collections.abc import Callable
 
 from engine import market, registry
 from engine.config import DEFAULT, ScoringConfig
+from engine.market.ratios import RatioPolicy
+from engine.registry.building import from_snapshot, run_with_snapshot
 from engine.schema import CheckRequest, CheckResponse, ItemId, ItemResult, ItemStatus, RegistryFacts
 from engine.scoring import grade, score, user_check_items
 
@@ -24,10 +26,30 @@ def run_check(
     registry_run: RegistryRun | None = None,
     market_run: MarketRun | None = None,
     cfg: ScoringConfig = DEFAULT,
+    local_document: dict | None = None,
+    policy: RatioPolicy = RatioPolicy(),
+    max_months: int | None = None,
 ) -> CheckResponse:
-    """registry_run·market_run을 넘기면 그걸 쓴다 (eval에서 로컬 등기부를 쓸 때, 테스트할 때)."""
-    reg_items, facts = (registry_run or (lambda r: registry.run(r)))(req)
-    mkt_items = (market_run or market.run)(req, facts)
+    """서비스는 대장을 한 번 조회한다. 평가는 로컬 문서, 고정 예시는 함수 두 개를 주입한다."""
+    if local_document is not None and (registry_run or market_run or req.registry_s3_key):
+        raise ValueError("로컬 등기 자료와 다른 입력 경로를 함께 사용할 수 없습니다.")
+    if market_run is not None:
+        reg_items, facts = (registry_run or registry.run)(req)
+        mkt_items = market_run(req, facts)
+    else:
+        resolution, snapshot = market.load_snapshot(req, max_months=max_months)
+        if registry_run is not None:
+            reg_items, facts = registry_run(req)
+        elif local_document is not None:
+            reg_items, facts = registry.evaluate(req, local_document, building=from_snapshot(snapshot))
+        else:
+            reg_items, facts = run_with_snapshot(req, snapshot)
+        debt_status = next((item.status for item in reg_items if item.id == ItemId.PRIOR_MORTGAGE),
+                           ItemStatus.MISSING)
+        mkt_items = market.assess(
+            req, facts, resolution, snapshot, debt_status=debt_status, policy=policy,
+            local_document=local_document is not None,
+        ).items
     items = [*reg_items, *mkt_items, *user_check_items(req.user_checks), BALANCE_DAY]
     s = score(items)
     g, notice = grade(items, s, cfg)

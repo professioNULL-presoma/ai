@@ -1,7 +1,7 @@
 """정규화 → 공공자료 → 금액 비교 및 안내. 조회한 자료만 사용한다."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 
 from engine.market.address import Resolution, resolve
@@ -28,35 +28,72 @@ class Report:
 
 def inspect_market(
     req: CheckRequest, facts: RegistryFacts, *,
-    resolve_address: Callable[[str], Resolution] = resolve,
-    query=lookup, as_of: date | None = None,
+    resolve_address: Callable[[str], Resolution] | None = None,
+    query=None, as_of: date | None = None, max_months: int | None = None,
     policy: RatioPolicy = RatioPolicy(), prior_deposits: int | None = None,
     hug: HugInputs | None = None, debt_status: str | None = None,
     whole_evidence: WholeHouseEvidence | None = None,
 ) -> Report:
     """별도로 확인한 내부 정보만 주입한다. 요청·응답의 외부 규격은 그대로 둔다."""
-    resolution, snapshot = load_snapshot(req, resolve_address=resolve_address, query=query, as_of=as_of)
+    resolution, snapshot = load_snapshot(
+        req, resolve_address=resolve_address, query=query, as_of=as_of, max_months=max_months,
+    )
     return assess(req, facts, resolution, snapshot, policy=policy, prior_deposits=prior_deposits,
                   hug=hug, debt_status=debt_status, whole_evidence=whole_evidence)
 
 
+def price_cutoff(contract_date: date, as_of: date | None = None) -> date | None:
+    """조회일 포함 방식이므로 한국의 오늘과 계약 전날 중 이른 날까지만 확인한다."""
+    if contract_date == date.min:
+        return None
+    today = datetime.now(timezone(timedelta(hours=9))).date()
+    return min(contract_date - timedelta(days=1), today, as_of or today)
+
+
+def _dated_prices(data: Snapshot, cutoff: date | None) -> Snapshot:
+    """이미 조회한 자료를 주입해도 기준일이 없거나 늦은 금액은 재사용하지 않는다."""
+    def invalid(amount, when):
+        return amount is not None and (when is None or cutoff is None or when > cutoff)
+
+    if invalid(data.market_price, data.market_date):
+        data = replace(data, market_price=None, market_status="missing", market_date=None,
+                       market_source="", market_no_match=False, market_months=0, trade_count=0)
+    if invalid(data.public_price, data.public_date):
+        data = replace(data, public_price=None, public_status="missing", public_date=None, public_source="")
+    house = data.whole_house
+    if house is None:
+        return data
+    sales, price = house.sales, house.price
+    if invalid(sales.price, sales.latest_date):
+        sales = replace(sales, price=None, status="missing", latest_date=None, source="", months=0, trade_count=0)
+    if invalid(price.amount, price.standard) or (price.updated and invalid(price.amount, price.updated)):
+        price = replace(price, amount=None, status="missing", standard=None, updated=None, source="")
+    if sales is house.sales and price is house.price:
+        return data
+    return replace(data, whole_house=replace(house, sales=sales, price=price))
+
+
 def load_snapshot(
-    req: CheckRequest, *, resolve_address: Callable[[str], Resolution] = resolve,
-    query=lookup, as_of: date | None = None,
+    req: CheckRequest, *, resolve_address: Callable[[str], Resolution] | None = None,
+    query=None, as_of: date | None = None, max_months: int | None = None,
 ) -> tuple[Resolution, Snapshot]:
     """등기와 시세가 한 번 조회한 동일 물건의 대장과 가격 정보를 사용한다."""
-    resolution = resolve_address(req.address)
+    resolution = (resolve_address or resolve)(req.address)
     if resolution.address is None:
         return resolution, Snapshot()
-    today = datetime.now(timezone(timedelta(hours=9))).date()
-    return resolution, query(resolution.address, min(req.contract_date, as_of or today))
+    cutoff = price_cutoff(req.contract_date, as_of)
+    if cutoff is None:
+        return resolution, Snapshot()
+    options = {} if max_months is None else {"max_months": max_months}
+    snapshot = (query or lookup)(resolution.address, cutoff, **options)
+    return resolution, _dated_prices(snapshot, cutoff)
 
 
 def assess(
     req: CheckRequest, facts: RegistryFacts, resolution: Resolution, snapshot: Snapshot, *,
     policy: RatioPolicy = RatioPolicy(), prior_deposits: int | None = None,
     hug: HugInputs | None = None, debt_status: str | None = None,
-    whole_evidence: WholeHouseEvidence | None = None,
+    whole_evidence: WholeHouseEvidence | None = None, local_document: bool = False,
 ) -> Report:
     addr = resolution.address
     if addr is None:
@@ -71,6 +108,7 @@ def assess(
                             source="행정안전부 주소 검색") for i in ITEM_IDS]
         return Report(items, Snapshot(), resolution.reason)
 
+    snapshot = _dated_prices(snapshot, price_cutoff(req.contract_date))
     sale_source = snapshot.market_source
     public_source = snapshot.public_source
     if snapshot.market_date:
@@ -79,7 +117,7 @@ def assess(
         public_source += f" · 기준일 {snapshot.public_date}"
     unreadable = snapshot.building_status == "unreadable"
     # 서류가 제거되면 이전 분석의 합계나 접수일을 재사용하지 않는다.
-    if not req.registry_s3_key:
+    if not (req.registry_s3_key or "").strip() and not local_document:
         debt_status = "missing"
     # 일반건축물대장의 가격은 한 호의 전세가율 분모로 사용하지 않는다.
     house = snapshot.whole_house
@@ -92,10 +130,10 @@ def assess(
         if sales and sales.latest_date:
             basis += f" · 최근 계약일 {sales.latest_date} · {sales.trade_count}건"
         # 전체 기간을 확인한 0건만 참고 비율에 쓴다. 통신 실패는 months=0이다.
-        no_match = (sales is not None and sales.months == 12 and sales.trade_count == 0
+        no_match = (sales is not None and sales.months in (12, 24) and sales.trade_count == 0
                     and sales.latest_date is None and sales.status == "missing" and sales.price is None)
         if no_match:
-            basis += " · 12개월 비교 거래 0건"
+            basis += f" · {sales.months}개월 비교 거래 0건"
         published = price.source if price else ""
         if price and price.standard:
             published += f" · 기준일 {price.standard}"
@@ -103,6 +141,7 @@ def assess(
             req, facts, building_id=house.building_id if valid else None, evidence=whole_evidence,
             sale_price=sales.price if sales else None, sale_source=basis,
             sale_status=sales.status if sales else snapshot.building_status, sale_no_match=no_match,
+            sale_months=sales.months if sales else 0,
             public_price=price.amount if price else None, public_source=published,
             public_status=price.status if price else snapshot.building_status,
             policy=policy, hug=hug, debt_status="unreadable" if unreadable else debt_status,
@@ -116,7 +155,9 @@ def assess(
             sale_status="unreadable" if unreadable else snapshot.market_status,
             public_status="unreadable" if unreadable else snapshot.public_status,
             prior_deposits=prior_deposits, policy=policy, hug=hug, debt_status=debt_status,
-            building_use=snapshot.building_use,
+            # 등기된 임차권 합계는 전체 선순위 임차보증금과 구분한다.
+            registered_deposits=facts.tenant_deposit_total if debt_status in (None, "checked") else None,
+            building_use=snapshot.building_use, sale_months=snapshot.market_months,
             sale_no_match=(identified and snapshot.market_no_match and snapshot.trade_count == 0
                            and snapshot.market_date is None),
         )

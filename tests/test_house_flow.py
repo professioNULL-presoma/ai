@@ -1,7 +1,7 @@
 """가상 주소·대장·등기 자료로 건물과 호별 가격이 서로 섞이지 않는지 확인한다."""
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -58,7 +58,7 @@ def inspect(snapshot=BUILDING, *, req=REQ, facts=FACTS, evidence=PROOF, **option
         req, facts, resolve_address=resolve_sample, query=query, as_of=date(2026, 12, 20),
         policy=POLICY, whole_evidence=evidence, **options,
     )
-    assert calls == [("301", DAY)]
+    assert calls == [("301", DAY - timedelta(days=1))]
     assert tuple(i.id for i in report.items) == market.ITEM_IDS
     return report.items
 

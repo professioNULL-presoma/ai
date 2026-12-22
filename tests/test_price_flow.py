@@ -48,7 +48,7 @@ def test_only_a_completed_search_may_show_a_reference_ratio_and_neither_scores()
 
 def test_no_sales_after_proven_officetel_match_uses_nts_price_only_for_reference():
     office = replace(OFFICE, market_status="missing", market_price=None, market_date=None,
-                     trade_count=0, market_no_match=True)
+                     trade_count=0, market_no_match=True, market_months=12)
     price, guarantee, senior, _ = inspect(office, evidence=None, prior_deposits=0)
     assert "기준시가 60,000,000원" in price.evidence and "11.90%" in price.evidence
     assert price.value is price.passed is guarantee.passed is None and senior.value == 0.5
@@ -59,13 +59,15 @@ def test_no_sales_after_proven_officetel_match_uses_nts_price_only_for_reference
         assert "140%" not in item.evidence
 
 
-@pytest.mark.parametrize("months,show", [(0, False), (3, False), (6, False), (12, True)])
+@pytest.mark.parametrize("months,show", [(0, False), (3, False), (6, False), (12, True), (24, True)])
 def test_whole_building_uses_combined_claims_only_after_complete_empty_search(months, show):
     house = replace(HOUSE, sales=DetachedSales(months=months))
     data = replace(BUILDING, whole_house=house)
     price, limit, senior, _ = inspect(data, evidence=PROOF)
     # 합산 6천만 원 ÷ (개별주택가격 8천만 원 × 140%)
     assert ("53.57%" in price.evidence) is show
+    if show:
+        assert f"{months}개월" in price.evidence
     assert price.value is price.passed is limit.threshold is None and senior.value == 0.75
     assert "140%" not in inspect(data, evidence=None, prior_deposits=0)[0].evidence
 

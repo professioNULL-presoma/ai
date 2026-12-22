@@ -3,9 +3,11 @@
 import argparse
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from getpass import getpass
 
+from app.config import Settings
+from engine.market import price_cutoff
 from engine.market.address import resolve
 from engine.market.batch import BatchFetch
 from engine.market.public_data import lookup
@@ -15,10 +17,13 @@ def main(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Juso와 주택 유형별 외부 자료를 실제로 조회")
     parser.add_argument("--batch", action="store_true", help="대단지 검증용 최대 900초·1,300회로 전체 페이지 조회")
+    parser.add_argument("--contract-date", type=date.fromisoformat, help="계약 전날까지 조회 (YYYY-MM-DD)")
+    parser.add_argument("--market-months", type=int, choices=[12, 24], help="조회 상한 12개월 또는 24개월")
     options = parser.parse_args(args)
+    settings = Settings()
     ready = True
     for key in ("JUSO_CONFM_KEY", "DATA_GO_KR_SERVICE_KEY"):
-        present = bool(os.getenv(key, "").strip())
+        present = bool(getattr(settings, key.lower()).get_secret_value().strip())
         ready &= present
         print(key, "설정됨" if present else "미설정")
     print("VWORLD_API_KEY", "설정됨" if os.getenv("VWORLD_API_KEY", "").strip() else "미설정",
@@ -29,7 +34,10 @@ def main(args=None):
         print("필요한 키를 설정한 로컬 대화형 터미널에서 실행하세요. 외부 요청 없음.")
         return 2
 
-    day = datetime.now(timezone(timedelta(hours=9))).date()
+    day = (price_cutoff(options.contract_date) if options.contract_date is not None
+           else datetime.now(timezone(timedelta(hours=9))).date())
+    if day is None:
+        parser.error("계약 전날을 확인할 수 없습니다.")
     print("검증이 허가된 비개인 표본만 사용하세요. 도로명·지번은 외부 조회에 사용됩니다.")
     print("동·호는 로컬에서 대조합니다. 빈 줄을 입력하면 종료합니다.")
     total = resolved = matched = priced = traded = 0
@@ -45,7 +53,10 @@ def main(args=None):
             continue
         resolved += 1
         client = BatchFetch(seconds=900, calls=1300, attempts=5) if options.batch else None
-        data = lookup(result.address, day, fetch=client) if client else lookup(result.address, day)
+        query_options = {"fetch": client} if client else {}
+        if options.market_months is not None:
+            query_options["max_months"] = options.market_months
+        data = lookup(result.address, day, **query_options)
         if data.whole_house:
             whole += 1
             price = data.whole_house.price.status

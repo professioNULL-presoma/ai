@@ -1,4 +1,4 @@
-"""공통 형식 테스트에만 쓰는 샘플 로더. 실행 중인 엔진에서는 호출하지 않는다."""
+"""공통 형식 테스트와 가상 정답셋에만 쓰는 샘플 로더. 서비스에서는 호출하지 않는다."""
 
 import json
 from pathlib import Path
@@ -31,3 +31,10 @@ def load_facts(req: CheckRequest) -> RegistryFacts:
     if case := _fixture_dir(req):
         return RegistryFacts.model_validate_json((case / "registry_facts.json").read_text(encoding="utf-8"))
     return RegistryFacts()
+
+
+def fixture_market(req: CheckRequest, facts: RegistryFacts) -> list[ItemResult]:
+    """실제 시세 계산과 별도로, 등급·API·평가 도구 자체를 검증할 때만 쓴다."""
+    from engine.market import ITEM_IDS
+
+    return load_items(req, "market_items.json", ITEM_IDS)

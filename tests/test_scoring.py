@@ -49,7 +49,7 @@ def test_scored_ids_are_eleven():
 )
 def test_fixture_grades(case, grade_):
     req = CheckRequest.model_validate_json((FIXTURES / case / "request.json").read_text(encoding="utf-8"))
-    res = run_check(req, registry_run=fixture_registry)
+    res = run_check(req, registry_run=fixture_registry, market_run=stub.fixture_market)
     assert res.grade is grade_
     assert res.score.checked + res.score.missing == 11
     assert_no_verdict(res.notice)
@@ -57,7 +57,7 @@ def test_fixture_grades(case, grade_):
 
 def test_fixture_counts():
     req = CheckRequest.model_validate_json((FIXTURES / "05_no_registry" / "request.json").read_text(encoding="utf-8"))
-    s = run_check(req, registry_run=fixture_registry).score
+    s = run_check(req, registry_run=fixture_registry, market_run=stub.fixture_market).score
     assert (s.checked, s.passed, s.missing) == (4, 4, 7)
 
 
@@ -132,7 +132,7 @@ def test_config_validation():
 
 def test_response_has_all_items():
     req = CheckRequest.model_validate_json((FIXTURES / "01_all_pass" / "request.json").read_text(encoding="utf-8"))
-    res = run_check(req, registry_run=fixture_registry)
+    res = run_check(req, registry_run=fixture_registry, market_run=stub.fixture_market)
     ids = {i.id for i in res.items}
     assert ids == set(ItemId)
     assert json.loads(res.model_dump_json())["grade"] == "확인 양호"
