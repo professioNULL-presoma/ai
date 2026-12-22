@@ -98,3 +98,27 @@ class GridTests(TestCase):
         items, facts = check(parse(LOAN, ["2", "전세권설정", DAY, "", ""]))
         self.assertEqual(items[1].status, engine.ItemStatus.UNREADABLE)
         self.assertEqual(facts.senior_debt_total, 100000)
+
+    def test_cancelled_parent_keeps_history(self):
+        doc = parse(LOAN, ["1-1", "1번근저당권변경", "2021년1월1일", "", "채권최고액200원"],
+                    ["2", "1번근저당권설정등기말소", "2022년1월1일", "", ""])
+        rows = doc["eul"]
+        self.assertEqual([r["cancelled"] for r in rows], [True, True, False])
+        prior = engine._active(rows, date(2021, 12, 31))
+        self.assertEqual(engine._mortgages(prior)[1], 200)
+        self.assertEqual(check(doc)[1].senior_debt_total, 0)
+
+    def test_numbered_parent_does_not_cancel_other_change(self):
+        doc = parse(["1", "(1)근저당권설정", DAY, "", "채권최고액100원"],
+                    ["1", "(2)근저당권설정", DAY, "", "채권최고액200원"],
+                    ["1-1", "1번(1)근저당권변경", DAY, "", "채권최고액110원"],
+                    ["1-2", "1번(2)근저당권변경", DAY, "", "채권최고액220원"],
+                    ["2", "1번(1)근저당권설정등기말소", DAY, "", ""])
+        self.assertEqual([r["cancelled"] for r in doc["eul"]], [True, False, True, False, False])
+        self.assertEqual(check(doc)[1].senior_debt_total, 220)
+
+    def test_explicit_unreturned_balance(self):
+        for amount, expected in [(800, 800), (1200, None)]:
+            details = f"임차보증금금{amount}원(임차보증금1,000원중반환되지아니한금액)범위전유부분"
+            doc = parse(["1", "주택임차권", DAY, "", details])
+            self.assertEqual(check(doc)[1].tenant_deposit_total, expected)

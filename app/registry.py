@@ -350,11 +350,29 @@ def _grid_entries(rows, section):
             if purpose == "주택임차권":
                 value = DEPOSIT.search(details) if details.count("보증금") == 1 else None
                 flags["deposit"] = int(value[1].replace(",", "")) if value else None
+                # 미반환액과 최초 보증금이 명시적으로 구분된 경우만 인정한다.
+                if details.count("보증금") == 2:
+                    balance = re.match(
+                        rf"{DEPOSIT.pattern}\({DEPOSIT.pattern}중반환되지아니한금액\)", details)
+                    if balance:
+                        remaining, original = (int(n.replace(",", "")) for n in balance.groups())
+                        if 0 < remaining <= original:
+                            flags["deposit"] = remaining
         if rank in records:
             raise ValueError("중복 순위번호")
         records[rank] = dict(page=page, rank=rank, purpose=purpose, targets=targets,
                              registration_date=date(*map(int, day.groups())).isoformat(),
                              amount=amount, cancelled=False, **flags)
+    # 주등기에 종속된 변경·이전 부기만 열람일 기준으로 표시한다.
+    # 순위 접두사만으로 추정하지 않는다. 계약일 복원용 말소 이벤트는 그대로 둔다.
+    dependent = {"근저당권변경", "근저당권이전", "건물 한정 부기",
+                 "등기명의인표시변경", "전세권이전", "가압류변경"}
+    for row in records.values():
+        if row["purpose"] not in dependent or "-" not in row["rank"] or len(row["targets"]) != 1:
+            continue
+        parent = row["targets"][0]
+        if parent.split("(")[0] == row["rank"].split("-")[0] and records[parent]["cancelled"]:
+            row["cancelled"] = True
     return list(records.values())
 
 
