@@ -69,6 +69,11 @@ def _active(rows, cutoff):
             active[target] = dict(active[target], trust=False)
         if not row["page"] or not row["rank"]:
             raise ValueError("원문 위치 확인 필요")
+        # 변경·이전 접수 당시에 유효한 원설정이 있어야 한다. 이후 말소는 그대로 적용한다.
+        if row["purpose"] in {"근저당권변경", "근저당권이전"}:
+            target, = row["targets"]
+            if active.get(target, {}).get("purpose") != "근저당권설정":
+                raise ValueError("근저당 변경·이전 원설정 확인 필요")
         if row["purpose"].endswith("등기말소"):
             if not row["targets"]:
                 raise ValueError("말소 대상 없음")
