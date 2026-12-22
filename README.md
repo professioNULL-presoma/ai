@@ -301,6 +301,16 @@ pytest
 - `law_refs`는 법령 RAG(4주차) 전까지 `[]`
 - 가상 계약서 2쪽 기준 약 55~70초. `/ocr` → `/extract` → `/review` 합치면 1분 30초 정도라 backend는 비동기로 호출해야 한다
 
+### `POST /check` 보증금 확인
+
+`application/json`: `{ "address", "deposit", "monthly_rent", "contract_date", "registry_s3_key", "user_checks" }`. 필드와 응답 형식은 [harness/docs/check.md](https://github.com/professioNULL-presoma/harness/blob/dev/docs/check.md)를 따른다.
+
+- 응답은 항목 13개(`items`), 점수(`score`), 등급(`grade`: 확인 양호·주의·확인 필요), 안내 문구(`notice`)다
+- 등기부를 못 받았거나 외부 자료 조회가 실패한 항목은 오류가 아니라 `200` + `missing`으로 응답한다
+- 입력 오류는 `422`, 처리 중 예외는 `500`이다. 500 응답과 로그에는 예외 종류만 남기고 메시지(등기부 원문이 섞일 수 있음)는 남기지 않는다
+- 로그에는 처리 시간, 등급, 점수만 남긴다. 주소와 S3 키는 남기지 않는다
+- `registry_s3_key`는 backend가 소유권을 확인한 마스킹 PDF 키만 넣는다
+
 ## 보증금 확인 엔진 (`engine/`)
 
 공공기관 기준을 통과했는지와 근거만 보여 준다. 결론("안전하다", "못 돌려받는다")은 쓰지 않는다.

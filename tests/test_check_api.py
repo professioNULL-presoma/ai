@@ -1,0 +1,93 @@
+import json
+import logging
+from pathlib import Path
+
+import pytest
+
+from engine import registry, stub
+from engine.schema import ItemStatus, RegistryFacts
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def load(case: str) -> dict:
+    return json.loads((FIXTURES / case / "request.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def fixture_registry(monkeypatch):
+    """S3 대신 테스트 물건의 등기부 결과를 쓴다."""
+    monkeypatch.setattr(
+        registry, "run",
+        lambda req: (stub.load_items(req, "registry_items.json", registry.ITEM_IDS), stub.load_facts(req)),
+    )
+
+
+def test_check_fixture(client, fixture_registry):
+    res = client.post("/check", json=load("02_senior_mortgage"))
+    assert res.status_code == 200
+    body = res.json()
+    assert body["grade"] == "주의"
+    assert body["score"] == {"checked": 11, "passed": 9, "missing": 0}
+    assert len(body["items"]) == 13
+    assert "registry_s3_key" not in body
+    assert body["disclaimer"] and body["engine_version"]
+
+
+def test_unchecked_user_item_is_missing(client, fixture_registry):
+    req = load("02_senior_mortgage")
+    req["user_checks"] = {"contract_party": True, "tax_arrears": None}
+    body = client.post("/check", json=req).json()
+    items = {i["id"]: i for i in body["items"]}
+    assert items["tax_arrears"]["status"] == "missing" and items["tax_arrears"]["passed"] is None
+    assert items["deposit_account"]["status"] == "missing"
+    assert body["score"]["missing"] == 3
+
+
+def test_without_registry_key(client):
+    # 등기부가 없으면 오류가 아니라 missing으로 응답한다.
+    req = load("02_senior_mortgage")
+    req.pop("registry_s3_key")
+    req["address"] = "부산광역시 가상구 없는로 1"
+    res = client.post("/check", json=req)
+    assert res.status_code == 200
+    body = res.json()
+    items = {i["id"]: i for i in body["items"]}
+    assert items["prior_mortgage"]["status"] == ItemStatus.MISSING
+    assert body["grade"] == "확인 필요"
+
+
+@pytest.mark.parametrize("patch", [
+    {"deposit": -1},
+    {"contract_date": "2026-12"},
+    {"user_checks": {"unknown": True}},
+    {"address": ""},
+])
+def test_invalid_input(client, patch):
+    req = {**load("02_senior_mortgage"), **patch}
+    assert client.post("/check", json=req).status_code == 422
+
+
+def test_internal_error_hides_detail(client, monkeypatch, caplog):
+    secret = "갑구 1번 소유권이전 홍길동"
+
+    def broken(req):
+        raise RuntimeError(secret)
+
+    monkeypatch.setattr(registry, "run", broken)
+    with caplog.at_level(logging.INFO):
+        res = client.post("/check", json=load("02_senior_mortgage"))
+    assert res.status_code == 500
+    assert secret not in res.text
+    assert secret not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_log_has_no_address(client, monkeypatch, caplog):
+    monkeypatch.setattr(registry, "run", lambda req: ([], RegistryFacts()))
+    req = load("02_senior_mortgage")
+    with caplog.at_level(logging.INFO):
+        assert client.post("/check", json=req).status_code == 200
+    assert "check 완료" in caplog.text
+    assert req["address"] not in caplog.text
+    assert req["registry_s3_key"] not in caplog.text
