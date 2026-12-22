@@ -31,6 +31,12 @@ class RegistryChecks(unittest.TestCase):
                 expected_facts["tenant_deposit_total"] = None if case == "05_no_registry" else 0
                 self.assertEqual(facts.model_dump(mode="json"), expected_facts)
 
+    def test_joint_text_loan(self):
+        items, facts = self.check(eul=LOAN + " 공동 담보 목록 가상번호")
+        self.assertIn("공동담보", items[0].evidence)
+        self.assertNotIn("가상번호", items[0].evidence)
+        self.assertEqual(facts.senior_debt_total, 120000000)
+
     def test_contract_snapshot(self):
         eul = LOAN + "\n1-1 1번근저당권변경 2025년1월1일 채권최고액 금80,000,000원\n2 1번근저당권설정등기말소 2026년12월20일"
         for day, amount in [("2024-03-01", 0), ("2024-03-02", 120000000),
