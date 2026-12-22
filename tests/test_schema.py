@@ -97,7 +97,7 @@ def test_response_json_and_notice_check():
             "score": {"checked": 1, "passed": 0, "missing": 0}, "grade": "확인 필요", "notice": "전문가와 상담하시길 권합니다."}
     body = json.loads(CheckResponse(**data).model_dump_json())
     assert body["grade"] == "확인 필요" and body["items"][0]["id"] == "jeonse_ratio"
-    assert body["disclaimer"] == DISCLAIMER and body["engine_version"] == "0.1.0"
+    assert body["disclaimer"] == DISCLAIMER and body["engine_version"] == "0.2.0"
     with pytest.raises(ValidationError):
         CheckResponse(**{**data, "notice": "안전한 집입니다."})
 

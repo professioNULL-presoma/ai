@@ -82,10 +82,21 @@ class CheckRequest(BaseModel):
     monthly_rent: int = Field(ge=0, description="월세(원). 전세면 0")
     contract_date: date = Field(description="계약일")
     registry_s3_key: str | None = Field(default=None, description="마스킹한 등기부 PDF의 S3 키")
+    other_deposits: int | None = Field(
+        default=None, ge=0,
+        description="사용자가 확인한 다른 임차인 보증금 합계(원). 다가구처럼 등기부에 안 나오는 경우에 쓴다. 모르면 null",
+    )
     user_checks: dict[str, bool | None] = Field(
         default_factory=dict,
         description="사용자 직접 체크. 키: contract_party, deposit_account, tax_arrears, landlord_hug_list",
     )
+
+    @field_validator("address")
+    @classmethod
+    def _address_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("주소가 비어 있습니다")
+        return v.strip()
 
     @field_validator("user_checks")
     @classmethod
@@ -103,8 +114,12 @@ class RegistryFacts(BaseModel):
     senior_debt_total: int | None = Field(
         default=None, ge=0, description="말소되지 않은 근저당 채권최고액 합계(원). 등기부가 없거나 못 읽으면 null"
     )
+    tenant_deposit_total: int | None = Field(
+        default=None, ge=0, description="계약일 기준 유효한 주택임차권 보증금 합계(원). 없으면 0, 미확인이면 null"
+    )
     mortgage_dates: list[date] = Field(default_factory=list, description="말소되지 않은 근저당 접수일")
     last_transfer_date: date | None = Field(default=None, description="마지막 소유권 이전 접수일")
+    viewed_on: date | None = Field(default=None, description="등기부 열람일. 못 읽으면 null")
 
 
 class ItemResult(BaseModel):
@@ -148,8 +163,11 @@ class CheckResponse(BaseModel):
     address: str
     items: list[ItemResult]
     score: Score
-    grade: Grade
+    grade: Grade | None = Field(
+        description="확인 양호·주의·확인 필요. 등기부 항목을 하나도 확인하지 못하면(미제출·판독 실패) null"
+    )
     notice: str
+    registry_viewed_on: date | None = Field(default=None, description="결과에 쓴 등기부의 열람일")
     disclaimer: str = DISCLAIMER
     engine_version: str = ENGINE_VERSION
 

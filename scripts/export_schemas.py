@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from app.schemas.extract import ExtractRequest, ExtractResponse  # noqa: E402
 from app.schemas.ocr import OcrResponse  # noqa: E402
 from app.schemas.review import ReviewRequest, ReviewResponse  # noqa: E402
+from engine.schema import CheckRequest, CheckResponse  # noqa: E402
 
 MODELS = {
     "ocr.response": OcrResponse,
@@ -23,6 +24,8 @@ MODELS = {
     "extract.response": ExtractResponse,
     "review.request": ReviewRequest,
     "review.response": ReviewResponse,
+    "check.request": CheckRequest,
+    "check.response": CheckResponse,
 }
 
 
