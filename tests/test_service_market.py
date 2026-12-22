@@ -47,7 +47,8 @@ def test_check_reads_each_source_once_and_shows_only_registered_amount(client, m
     assert building.status == "missing" and building.passed is None
     assert "정부24" in building.evidence and "원본" in building.evidence
     assert items["title_restriction"].passed is False
-    assert items["jeonse_ratio"].value == pytest.approx(8/15) and items["jeonse_ratio"].passed is None
+    assert items["jeonse_ratio"].value == pytest.approx(8/15)
+    assert items["jeonse_ratio"].threshold == 0.70 and items["jeonse_ratio"].passed is True
     assert items["guarantee_insurance"].threshold is None
     ratio = items["senior_debt_ratio"]
     assert "주택임차권 보증금 20,000,000원" in ratio.evidence and "100.00%" in ratio.evidence
@@ -129,13 +130,14 @@ def _local_case(root):
     return answers
 
 
-def test_eval_uses_local_pdf_and_review_policy_without_upload(monkeypatch, tmp_path):
+@pytest.mark.parametrize("review,limit", [(False, "0.70"), (True, "0.90")])
+def test_eval_uses_local_pdf_and_requested_policy_without_upload(monkeypatch, tmp_path, review, limit):
     _, lookup = mock_data(monkeypatch)
     monkeypatch.setattr(registry, "_download", lambda _: pytest.fail("로컬 문서 S3 조회"))
     answers = _local_case(tmp_path)
-    summary, cases = run_eval.run(answers, max_months=24, review_ratios=True)
+    summary, cases = run_eval.run(answers, max_months=24, review_ratios=review)
     assert summary["market"] == {
-        "max_months": 24, "policy": {"jeonse_limit": "0.90", "senior_limit": "1.26"}, "fixture_count": 0,
+        "max_months": 24, "policy": {"jeonse_limit": limit, "senior_limit": "1.26"}, "fixture_count": 0,
     }
     assert lookup.call_args.kwargs == {"max_months": 24}
     assert REQ.address not in str((summary, cases))
@@ -190,20 +192,58 @@ def test_preflight_live_sample_respects_contract_cutoff_and_month_limit(monkeypa
 
 
 @pytest.mark.parametrize("amount,expected", [
-    ("30000000", "110.00%"), ("20000000", "100.00%"), ("0", "불일치"), ("", "등기 기준 참고 비율"),
+    ("30000000", 1.1), ("20000000", 1.0), ("0", None), ("", None),
 ])
 def test_eval_checks_registered_amount_without_adding_it_twice(monkeypatch, tmp_path, amount, expected):
     mock_data(monkeypatch)
     (tmp_path / "sample.pdf").write_bytes(pdf(LEASE))
     row = dict(case_id="S02", address=REQ.address, deposit=str(REQ.deposit), contract_date=REQ.contract_date.isoformat(),
                registry_pdf="sample.pdf", other_deposits=amount)
-    _, result = run_eval.evaluate_case(
-        row, tmp_path, run_eval.DEFAULT, max_months=12, policy=RatioPolicy.review(),
-    )
+    _, result = run_eval.evaluate_case(row, tmp_path, run_eval.DEFAULT, max_months=12)
     items = {item.id: item for item in result.items}
     senior = items["senior_debt_ratio"]
-    assert expected in senior.evidence
-    assert senior.value is senior.threshold is senior.passed is None
     assert items["guarantee_insurance"].threshold is None
-    if amount == "30000000":
-        assert "130.00%" not in senior.evidence
+    assert senior.value == expected
+    if expected is None:
+        assert ("불일치" if amount == "0" else "등기 기준 참고 비율") in senior.evidence
+        assert senior.threshold is senior.passed is None
+    else:
+        assert "별도 가산 없음" in senior.evidence
+        assert senior.threshold == 1.26 and senior.passed is True
+
+
+@pytest.mark.parametrize("amount,passed", [
+    (None, None), (0, True), (70_799_999, True), (70_800_000, True), (70_800_001, False),
+])
+def test_check_scores_whole_building_from_user_deposits(client, monkeypatch, amount, passed):
+    from tests.test_house_flow import BUILDING
+
+    mock_data(monkeypatch)
+    monkeypatch.setattr(market, "lookup", lambda *_: BUILDING)
+    document = pdf("1 근저당권설정 2024년3월2일 채권최고액 금20,000,000원")
+    monkeypatch.setattr(storage, "download_from_s3", Mock(return_value=(document, "application/pdf")))
+    body = dict(REQ.model_dump(mode="json"), deposit=10_000_000, other_deposits=amount, user_checks={})
+    response = client.post("/check", json=body)
+    assert response.status_code == 200
+    result = CheckResponse.model_validate_json(response.content)
+    items = {item.id: item for item in result.items}
+    assert len(items) == len(result.items) == 13
+    assert items["prior_mortgage"].value == 20_000_000
+    assert items["jeonse_ratio"].passed is items["guarantee_insurance"].passed is None
+    senior = items["senior_debt_ratio"]
+    assert senior.passed is passed
+    if amount is None:
+        assert senior.status == "missing" and senior.value is senior.threshold is None
+    else:
+        assert senior.status == "checked" and senior.threshold == 1.26
+        assert senior.value == (30_000_000 + amount) / 80_000_000
+        assert "사용자 입력" in senior.evidence
+    assert result.score.checked == 2 + int(amount is not None)
+    assert result.score.passed == 1 + int(passed is True)
+
+
+@pytest.mark.parametrize("amount", [False, True, -1, "0", 1.5])
+def test_check_rejects_non_won_other_deposits_before_lookups(client, monkeypatch, amount):
+    monkeypatch.setattr(market, "load_snapshot", lambda *_a, **_k: pytest.fail("외부 조회"))
+    response = client.post("/check", json=dict(REQ.model_dump(mode="json"), other_deposits=amount))
+    assert response.status_code == 422

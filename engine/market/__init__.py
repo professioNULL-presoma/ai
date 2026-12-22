@@ -167,5 +167,5 @@ def assess(
 
 
 def run(req: CheckRequest, facts: RegistryFacts) -> list[ItemResult]:
-    """공통 엔진 진입점. 정해지지 않은 기준과 확인하지 않은 금액을 채워 넣지 않는다."""
+    """공통 엔진 진입점. 호별·건물 전체 합산은 요청의 other_deposits를 사용하고 미입력 금액은 비워 둔다."""
     return inspect_market(req, facts).items

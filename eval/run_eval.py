@@ -84,11 +84,6 @@ def _bool(text: str) -> bool | None:
     return None
 
 
-class _EvalRequest(CheckRequest):
-    """기존 서버 형식에서도 로컬 평가에 한해 사용자 확인액을 보존한다."""
-    other_deposits: int | None = None
-
-
 def _other_deposits(raw: str | int | None) -> int | None:
     if raw is None or (isinstance(raw, str) and raw.strip().lower() in {"", "null", "미정", "미확인"}):
         return None
@@ -114,8 +109,7 @@ def build_request(row: dict) -> CheckRequest:
     data["user_checks"] = {}
     if "other_deposits" in row:
         data["other_deposits"] = _other_deposits(row["other_deposits"])
-    model = CheckRequest if "other_deposits" in CheckRequest.model_fields else _EvalRequest
-    return model.model_validate(data)
+    return CheckRequest.model_validate(data)
 
 
 def _check_case(req: CheckRequest, row: dict, base: Path, cfg: ScoringConfig,
@@ -352,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-record", action="store_true")
     p.add_argument("--live-market", action="store_true", help="외부 조회가 허가된 표본만 주소·시세 API에 전송")
     p.add_argument("--market-months", type=int, choices=[12, 24], help="비교 매매 조회 상한 (기본 12개월)")
-    p.add_argument("--review-ratios", action="store_true", help="팀 검토용 전세가율 90%%, 합산 비율 126%% 비교")
+    p.add_argument("--review-ratios", action="store_true", help="기본 70%% 대신 이전 검토안 90%%와 비교 (합산 비율 126%% 유지)")
     a = p.parse_args(argv)
     answers = a.answers.resolve()
     if not a.live_market and (a.market_months is not None or a.review_ratios):

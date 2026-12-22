@@ -71,8 +71,4 @@ def test_zero_evidence_keeps_grade_on_hold():
 
     response = assemble(req, empty(registry.ITEM_IDS), RegistryFacts(), empty(market.ITEM_IDS))
     assert response.score == Score(checked=0, passed=0, missing=11)
-    # #37의 2단계 결과 형식부터 등기를 확인하지 못한 경우 등급 자체를 생략한다.
-    if "registry_viewed_on" in CheckResponse.model_fields:
-        assert response.grade is None and response.registry_viewed_on is None
-    else:
-        assert response.grade == "확인 필요"
+    assert response.grade is None and response.registry_viewed_on is None

@@ -66,11 +66,11 @@ def test_unchanged_address_does_not_freeze_amount_or_facts():
     assert all(i.status == "missing" for i in empty.items[1:])
 
 
-def test_no_implicit_policy_or_prior_deposits():
+def test_default_threshold_never_assumes_zero_prior_deposits():
     *_, report = inspect_case(0, configured=False)
     assert report.items[0].value == pytest.approx(8/15)
-    assert all(i.passed is None for i in report.items)
-    assert all(i.status == "missing" for i in report.items[:3])
+    assert report.items[0].threshold == 0.70 and report.items[0].passed is True
+    assert all(i.status == "missing" and i.passed is None for i in report.items[1:3])
 
 
 def test_public_entrypoint_does_not_fall_back_to_fixture(monkeypatch):
@@ -128,7 +128,8 @@ def test_real_entrypoint_with_both_http_transports_substituted(monkeypatch):
                                  "address": ROW["roadAddrPart1"] + f" {ADDRESS.dong}동 {ADDRESS.ho}호"})
     result = market.run(req, facts)
     assert result[0].value == pytest.approx(req.deposit / 130_000_000)
-    assert all(i.passed is None for i in result)
+    assert result[0].threshold == 0.70 and result[0].passed is True
+    assert all(i.passed is None for i in result[1:])
     assert result[3].status == "checked"
 
     # 공통 실행 경로에서도 가상 시세를 주입하지 않으면 실제 시세 모듈을 사용한다.
