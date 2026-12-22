@@ -52,12 +52,15 @@ def _available(amount: int | None, status: str | None) -> bool:
     return type(amount) is int and 0 <= amount <= float_info.max and status in (None, ItemStatus.CHECKED)
 
 
-def _deposit_issue(other: int | None, registered: int | None, prior: int | None) -> str | None:
+def _deposit_issue(other: int | None, registered: int | None, prior: int | None,
+                   *, subtotal: int) -> str | None:
     """다른 임차인 전체 합계에는 등기액과 선순위 금액이 겹칠 수 있다."""
     if other is None:
         return None
     if not _available(other, None):
         return "사용자가 입력한 다른 임차인 보증금 합계 확인 필요"
+    if other < subtotal:
+        return "다른 임차인 보증금 불일치. 입력한 합계가 등기에서 확인한 금액보다 작습니다. 입력액을 확인해 주세요."
     for amount, label in ((registered, "등기된 주택임차권"), (prior, "확인된 선순위")):
         if amount is not None and (not _available(amount, None) or other < amount):
             return f"사용자가 입력한 다른 임차인 보증금 합계와 {label} 보증금이 불일치해 재확인 필요"
@@ -216,7 +219,10 @@ def calculate(
         registered_deposits = None
     elif registered_deposits is None:
         registered_deposits = facts.tenant_deposit_total
-    issue = _deposit_issue(req.other_deposits, registered_deposits, prior_deposits) if debt is not None else None
+    issue = None
+    if debt is not None:
+        issue = _deposit_issue(req.other_deposits, registered_deposits, prior_deposits,
+                               subtotal=facts._tenant_deposit_subtotal)
     if issue:
         return [
             sale_item, _pending(ItemId.GUARANTEE_INSURANCE, _HUG, issue, debt_status),

@@ -86,6 +86,22 @@ def test_reference_requires_completed_search_and_labels_actual_window(months):
     assert "140%" not in missing.evidence
 
 
+@pytest.mark.parametrize("months", [12, 24])
+@pytest.mark.parametrize("status", ["missing", "unreadable"])
+def test_whole_house_completed_empty_search_preserves_public_price_failure(months, status):
+    req = REQ.model_copy(update={"other_deposits": 0})
+    options = dict(INPUTS, building_id="가상동", sale_months=months, public_status=status)
+    price, _, senior = calculate_whole_house(req, FACTS, **options)
+    assert price.status == senior.status == status
+    assert f"{months}개월간 비교 매매 0건" in price.evidence
+    assert "개별주택가격" in price.evidence and "140%" not in price.evidence
+    assert price.value is price.threshold is price.passed is None
+    # 매매 조회 자체가 실패했을 때는 대체 가격을 사용하지 않는다.
+    options["sale_no_match"] = False
+    failed = calculate_whole_house(req, FACTS, **options)[0]
+    assert failed.status == "missing" and "0건" not in failed.evidence
+
+
 def test_actual_sale_wins_and_does_not_use_adjusted_public_price():
     price, guarantee, senior = unit(sale_no_match=False, sale_price=150_000_000, sale_status="checked")
     assert price.value == 0.8 and price.passed is True

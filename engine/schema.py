@@ -9,7 +9,7 @@ from datetime import date
 from enum import StrEnum
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from engine import ENGINE_VERSION
 
@@ -117,6 +117,8 @@ class RegistryFacts(BaseModel):
     tenant_deposit_total: int | None = Field(
         default=None, ge=0, description="계약일 기준 유효한 주택임차권 보증금 합계(원). 없으면 0, 미확인이면 null"
     )
+    # 일부 금액이 빠진 경우 사용자 합계의 모순을 확인할 때만 쓴다. JSON과 스키마에는 포함하지 않는다.
+    _tenant_deposit_subtotal: int = PrivateAttr(default=0)
     mortgage_dates: list[date] = Field(default_factory=list, description="말소되지 않은 근저당 접수일")
     last_transfer_date: date | None = Field(default=None, description="마지막 소유권 이전 접수일")
     viewed_on: date | None = Field(default=None, description="등기부 열람일. 못 읽으면 null")
