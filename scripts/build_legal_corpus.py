@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     corpus = build(LawClient(oc, offline=args.offline), date.today())
     args.out.write_text(json.dumps(corpus, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     kinds = [d["kind"] for d in corpus["docs"]]
-    print(f"조문 {kinds.count('law')}개, 판례 {kinds.count('prec')}개 → {args.out.relative_to(ROOT)}")
+    print(f"조문 {kinds.count('law')}개, 판례 {kinds.count('prec')}개 → {args.out}")
     print(f"API {corpus['log']['api_calls']}회, 캐시 {corpus['log']['cache_hits']}회, 오류 {len(corpus['log']['errors'])}건")
     for m in corpus["log"]["missing"]:
         print(f"  확인 못 함: {m}")
