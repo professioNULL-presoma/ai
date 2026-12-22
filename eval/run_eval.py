@@ -1,0 +1,309 @@
+"""정답셋에 엔진을 돌려 등급·항목 일치율과 미확인 비율을 잰다.
+
+정답 파일(csv) 한 줄이 매물 하나다.
+    case_id, label(피해/정상/불확실), answer_grade, answer_source, split
+    입력: fixture(tests/fixtures 폴더 이름) 또는 address·deposit·monthly_rent·contract_date·registry_pdf
+    항목 정답: 항목 id 칸에 true/false. 모르면 빈칸
+
+사용자 체크 4개는 평가에서 항상 비운다. 평가에는 사용자가 없고, HUG 임대인 사고 이력은
+피해 라벨 기준과 겹쳐 정답을 미리 알려 주는 셈이 되기 때문이다.
+
+사용:
+    python eval/run_eval.py                                   # 가상 정답셋 (eval/answers.csv)
+    python eval/run_eval.py --answers eval/private/answers.csv --split 개발
+    python eval/run_eval.py --no-record                       # 기록 없이 보기만
+
+결과는 정답 파일 옆 runs/<시각>/ 에 summary.json, cases.csv로 남는다.
+불일치 매물의 cause 칸은 사람이 채우고, 다음 실행에서 같은 매물이 또 어긋나면 그대로 이어받는다.
+"""
+
+import argparse
+import csv
+import hashlib
+import json
+import subprocess
+import sys
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app.registry import read_document  # noqa: E402
+from engine import ENGINE_VERSION, market, registry, stub  # noqa: E402
+from engine.check import run_check  # noqa: E402
+from engine.config import DEFAULT, ScoringConfig  # noqa: E402
+from engine.schema import (  # noqa: E402
+    USER_CHECK_IDS,
+    CheckRequest,
+    CheckResponse,
+    Grade,
+    ItemStatus,
+)
+from engine.scoring import SCORED_IDS  # noqa: E402
+
+FIXTURES = ROOT / "tests" / "fixtures"
+AUTO_IDS = sorted(SCORED_IDS - USER_CHECK_IDS)  # 엔진이 자료로 확인하는 7개
+FLAGGED = {Grade.CAUTION, Grade.NEEDS_CHECK}
+# 재현율 목표는 근거 부족(확인 범위가 좁아 확인 필요)을 뺀 값으로 본다. 전부 근거 부족이면 그냥 재현율은 100%가 되기 때문이다.
+TARGETS = {"grade_agreement": 0.80, "damage_recall_with_evidence": 0.90}
+CASE_FIELDS = ["case_id", "label", "split", "answer_grade", "engine_grade", "result",
+               "checked", "passed", "missing", "wrong_items", "missing_items", "cause"]
+
+
+@dataclass
+class CaseResult:
+    case_id: str
+    label: str
+    split: str
+    answer_grade: str
+    engine_grade: str
+    result: str  # 일치 / 오판 / 근거 부족 / 정답 없음
+    checked: int
+    passed: int
+    missing: int
+    wrong_items: list[str] = field(default_factory=list)
+    missing_items: list[str] = field(default_factory=list)
+    cause: str = ""
+    answered_items: list[str] = field(default_factory=list, repr=False)
+
+
+def _bool(text: str) -> bool | None:
+    text = (text or "").strip().lower()
+    if text in ("true", "1", "o"):
+        return True
+    if text in ("false", "0", "x"):
+        return False
+    if text:
+        raise ValueError(f"항목 정답은 true/false/빈칸만 쓸 수 있습니다: {text}")
+    return None
+
+
+def build_request(row: dict) -> CheckRequest:
+    if row.get("fixture"):
+        data = json.loads((FIXTURES / row["fixture"] / "request.json").read_text(encoding="utf-8"))
+    else:
+        data = {
+            "address": row["address"],
+            "deposit": int(row["deposit"]),
+            "monthly_rent": int(row.get("monthly_rent") or 0),
+            "contract_date": date.fromisoformat(row["contract_date"]),
+        }
+    data["user_checks"] = {}
+    return CheckRequest.model_validate(data)
+
+
+def registry_runner(row: dict, base: Path):
+    if row.get("fixture"):
+        return lambda req: (stub.load_items(req, "registry_items.json", registry.ITEM_IDS), stub.load_facts(req))
+    pdf = row.get("registry_pdf")
+    document = read_document(base / pdf) if pdf and (base / pdf).is_file() else {"status": "missing"}
+    return lambda req: registry.evaluate(req, document)
+
+
+def is_insufficient(res: CheckResponse, cfg: ScoringConfig) -> bool:
+    """강제 규칙이 아니라 확인 범위가 좁아서 확인 필요가 된 경우."""
+    forced = any(i.id in cfg.force_ids and i.status is ItemStatus.CHECKED and i.passed is False
+                 for i in res.items) and cfg.force_rule
+    return res.grade is Grade.NEEDS_CHECK and not forced and (
+        res.score.checked == 0 or res.score.checked < len(SCORED_IDS) * cfg.min_coverage)
+
+
+def evaluate_case(row: dict, base: Path, cfg: ScoringConfig) -> tuple[CaseResult, CheckResponse]:
+    req = build_request(row)
+    res = run_check(req, registry_run=registry_runner(row, base), market_run=market.run, cfg=cfg)
+    items = {i.id: i for i in res.items}
+    wrong, missing, answered = [], [], []
+    for item_id in AUTO_IDS:
+        expected = _bool(row.get(item_id, ""))
+        if expected is None:
+            continue
+        answered.append(item_id.value)
+        got = items.get(item_id)
+        if got is None or got.status is not ItemStatus.CHECKED:
+            missing.append(item_id.value)
+        elif got.passed is not expected:
+            wrong.append(item_id.value)
+    answer = row.get("answer_grade", "").strip()
+    if answer and answer not in {g.value for g in Grade}:
+        raise ValueError(f"{row['case_id']}: 정답 등급이 아닙니다: {answer}")
+    if not answer:
+        result = "정답 없음"
+    elif answer == res.grade.value:
+        result = "일치"
+    elif is_insufficient(res, cfg):
+        result = "근거 부족"
+    else:
+        result = "오판"
+    return CaseResult(row["case_id"], row.get("label", ""), row.get("split", ""), answer, res.grade.value,
+                      result, res.score.checked, res.score.passed, res.score.missing, wrong, missing,
+                      answered_items=answered), res
+
+
+def _rate(num: int, den: int) -> float | None:
+    return round(num / den, 4) if den else None
+
+
+def metrics(cases: list[CaseResult], responses: list[CheckResponse], cfg: ScoringConfig) -> dict:
+    graded = [c for c in cases if c.result != "정답 없음"]
+    damage = [(c, r) for c, r in zip(cases, responses) if c.label == "피해"]
+    normal = [(c, r) for c, r in zip(cases, responses) if c.label == "정상"]
+    flagged = [(c, r) for c, r in damage if r.grade in FLAGGED]
+    alarms = [(c, r) for c, r in normal if r.grade is not Grade.GOOD]
+
+    item_total = item_ok = item_missing = item_wrong = 0
+    per_item = {}
+    rows = list(zip(cases, responses))
+    for item_id in AUTO_IDS:
+        statuses = [next((i.status for i in r.items if i.id == item_id), ItemStatus.MISSING) for _, r in rows]
+        wrong = sum(item_id.value in c.wrong_items for c, _ in rows)
+        miss = sum(item_id.value in c.missing_items for c, _ in rows)
+        answered = sum(item_id.value in c.answered_items for c, _ in rows)
+        item_total += answered
+        item_wrong += wrong
+        item_missing += miss
+        item_ok += answered - wrong - miss
+        per_item[item_id.value] = {
+            "missing_rate": _rate(sum(s is not ItemStatus.CHECKED for s in statuses), len(statuses)),
+            "agreement": _rate(answered - wrong - miss, answered - miss),
+            "wrong": wrong,
+            "missing_vs_answer": miss,
+        }
+
+    return {
+        "cases": len(cases),
+        "grade_agreement": _rate(sum(c.result == "일치" for c in graded), len(graded)),
+        "grade_wrong": sum(c.result == "오판" for c in graded),
+        "grade_insufficient": sum(c.result == "근거 부족" for c in graded),
+        "damage_recall": _rate(len(flagged), len(damage)),
+        "damage_recall_with_evidence": _rate(sum(not is_insufficient(r, cfg) for _, r in flagged), len(damage)),
+        "normal_false_alarm": _rate(len(alarms), len(normal)),
+        "normal_false_alarm_with_evidence": _rate(sum(not is_insufficient(r, cfg) for _, r in alarms), len(normal)),
+        "item_agreement": _rate(item_ok, item_ok + item_wrong),
+        "item_wrong": item_wrong,
+        "item_missing_vs_answer": item_missing,
+        "auto_item_missing_rate": _rate(
+            sum(next((i.status for i in r.items if i.id == k), ItemStatus.MISSING) is not ItemStatus.CHECKED
+                for _, r in rows for k in AUTO_IDS), len(rows) * len(AUTO_IDS)),
+        "per_item": per_item,
+    }
+
+
+def _git_commit() -> str:
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
+        dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "engine", "eval/run_eval.py"],
+                                        cwd=ROOT, text=True).strip()
+        return commit + ("-dirty" if dirty else "")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def _previous(runs: Path) -> tuple[dict | None, dict[str, str]]:
+    done = sorted(p for p in runs.glob("*/summary.json")) if runs.is_dir() else []
+    if not done:
+        return None, {}
+    last = done[-1]
+    summary = json.loads(last.read_text(encoding="utf-8")) | {"run": last.parent.name}
+    causes = {}
+    cases_csv = last.parent / "cases.csv"
+    if cases_csv.is_file():
+        for r in csv.DictReader(cases_csv.open(encoding="utf-8-sig")):
+            if r.get("cause"):
+                causes[r["case_id"]] = r["cause"]
+    return summary, causes
+
+
+def run(answers: Path, *, split: str | None = None, cfg: ScoringConfig = DEFAULT) -> tuple[dict, list[CaseResult]]:
+    rows = sorted(csv.DictReader(answers.open(encoding="utf-8-sig")), key=lambda r: r["case_id"])
+    if split:
+        rows = [r for r in rows if r.get("split") == split]
+    pairs = [evaluate_case(r, answers.parent, cfg) for r in rows]
+    cases = [c for c, _ in pairs]
+    summary = {
+        "metrics": metrics(cases, [r for _, r in pairs], cfg),
+        "answers": str(answers.relative_to(ROOT) if answers.is_relative_to(ROOT) else answers.name),
+        "answers_sha256": hashlib.sha256(answers.read_bytes()).hexdigest(),
+        "split": split or "전체",
+        "engine_version": ENGINE_VERSION,
+        "config": {k: sorted(v) if isinstance(v, frozenset) else v for k, v in asdict(cfg).items()},
+        "user_checks": "평가에서 비움",
+    }
+    return summary, cases
+
+
+def record(summary: dict, cases: list[CaseResult], runs: Path) -> Path:
+    prev, causes = _previous(runs)
+    for c in cases:
+        if c.result in ("오판", "근거 부족") and c.case_id in causes:
+            c.cause = causes[c.case_id]
+    out = runs / datetime.now().strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True, exist_ok=False)
+    summary = {**summary, "git_commit": _git_commit(), "previous": prev and prev.get("run")}
+    summary["run"] = out.name
+    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    with (out / "cases.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=CASE_FIELDS)
+        w.writeheader()
+        for c in cases:
+            d = asdict(c)
+            d.pop("answered_items")
+            d["wrong_items"] = " ".join(c.wrong_items)
+            d["missing_items"] = " ".join(c.missing_items)
+            w.writerow(d)
+    return out
+
+
+def _fmt(v) -> str:
+    return "-" if v is None else f"{v:.1%}" if isinstance(v, float) else str(v)
+
+
+def report(summary: dict, cases: list[CaseResult], prev: dict | None) -> str:
+    m = summary["metrics"]
+    pm = (prev or {}).get("metrics", {})
+    lines = [f"정답셋 {summary['answers']} · {summary['split']} · {m['cases']}건 · 엔진 {summary['engine_version']}"]
+    for key, label in [
+        ("grade_agreement", "등급 일치율"), ("damage_recall", "피해 재현율 (주의 이상)"),
+        ("damage_recall_with_evidence", "  └ 근거 부족 제외"), ("normal_false_alarm", "정상 오경보율"),
+        ("normal_false_alarm_with_evidence", "  └ 근거 부족 제외"), ("item_agreement", "항목 일치율"),
+        ("auto_item_missing_rate", "자동 확인 7개 미확인 비율"),
+    ]:
+        line = f"{label:<22} {_fmt(m[key]):>7}"
+        if key in TARGETS and m[key] is not None:
+            line += "  목표 " + _fmt(TARGETS[key]) + (" 달성" if m[key] >= TARGETS[key] else " 미달")
+        if isinstance(m[key], float) and isinstance(pm.get(key), float):
+            line += f"  (지난번 {m[key] - pm[key]:+.1%})"
+        lines.append(line)
+    lines.append(f"등급 오판 {m['grade_wrong']}건 · 근거 부족 {m['grade_insufficient']}건 · "
+                 f"항목 오판 {m['item_wrong']}개 · 항목 미확인 {m['item_missing_vs_answer']}개")
+    bad = [c for c in cases if c.result in ("오판", "근거 부족")]
+    if bad:
+        lines.append("")
+        lines.append("불일치 매물")
+        for c in bad:
+            lines.append(f"  {c.case_id} [{c.result}] 정답 {c.answer_grade} / 엔진 {c.engine_grade}"
+                         + (f" · 틀린 항목 {' '.join(c.wrong_items)}" if c.wrong_items else "")
+                         + (f" · 원인 {c.cause}" if c.cause else ""))
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--answers", type=Path, default=ROOT / "eval" / "answers.csv")
+    p.add_argument("--split", choices=["개발", "시험"])
+    p.add_argument("--no-record", action="store_true")
+    a = p.parse_args(argv)
+    answers = a.answers.resolve()
+    summary, cases = run(answers, split=a.split)
+    runs = answers.parent / "runs"
+    prev, _ = _previous(runs)
+    if not a.no_record:
+        out = record(summary, cases, runs)
+        print(f"기록: {out.relative_to(ROOT) if out.is_relative_to(ROOT) else out}")
+    print(report(summary, cases, prev))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

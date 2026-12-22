@@ -19,3 +19,8 @@ samples/*
 .DS_Store
 .idea/
 .vscode/
+
+# 정답셋 원본 (실주소·사건번호) — 커밋 금지
+eval/private/
+# 평가 실행 결과 (가상 정답셋은 다시 돌리면 나온다)
+eval/runs/

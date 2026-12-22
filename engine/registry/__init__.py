@@ -13,7 +13,8 @@ ITEM_IDS = (
 )
 MORTGAGE, RESTRICTION, TRANSFER, BUILDING = ITEM_IDS
 SOURCE = "등기사항전부증명서"
-RESTRICTIONS = {"신탁", "압류", "가압류", "가처분", "경매개시결정", "강제경매개시결정", "임의경매개시결정"}
+REVIEW_GAP = {"소유권이전청구권가등기", "소유권이전담보가등기", "금지사항등기", "임의경매신청", "파산선고"}
+RESTRICTIONS = {"지분압류", "신탁", "압류", "가압류", "가처분", "경매개시결정", "강제경매개시결정", "임의경매개시결정"}
 
 
 @dataclass(frozen=True)
@@ -40,10 +41,16 @@ def _active(rows, cutoff):
     # 파서의 cancelled는 열람일 기준이다. 계약일 이후의 변경과 말소는 반영하지 않는다.
     active = {}
     # 부기등기는 주등기 바로 아래에 표시된다. 같은 접수일은 원문 순서를 유지한다.
-    for row in sorted(rows, key=lambda r: date.fromisoformat(r["registration_date"])):
-        day = date.fromisoformat(row["registration_date"])
-        if day > cutoff:
+    for row in sorted(rows, key=lambda r: r["registration_date"]):
+        if row.get("main_date") and date.fromisoformat(row["main_date"]) <= cutoff:
+            row = dict(row, purpose="소유권이전", page=row["main_page"], registration_date=row["main_date"])
+        if date.fromisoformat(row["registration_date"]) > cutoff:
             continue
+        if target := row.get("trust_cancel_target"):
+            # 신탁만 말소한다. 같은 순위의 소유권 이전 기록은 남긴다.
+            if not active.get(target, {}).get("trust"):
+                raise ValueError("신탁 말소 대상 불명")
+            active[target] = dict(active[target], trust=False)
         if not row["page"] or not row["rank"]:
             raise ValueError("원문 위치 확인 필요")
         if row["purpose"].endswith("등기말소"):
@@ -53,11 +60,12 @@ def _active(rows, cutoff):
                 del active[target]
         else:
             active[row["rank"]] = row
-    return list(active.values())
+    return sorted(active.values(), key=lambda r: r["registration_date"])
 
 
 def _ref(row):
-    return f'{row["page"]}쪽 {row["rank"]}번 {row["purpose"]} {row["registration_date"]} 접수'
+    label = "지분 이전" if row.get("share_transfer") else row["purpose"]
+    return f'{row["page"]}쪽 {row["rank"]}번 {label} {row["registration_date"]} {row.get("date_source", "접수")}'
 
 
 def _checked(key, passed, evidence, **values):
@@ -69,6 +77,8 @@ def _mortgages(rows):
     loans = {}
     for row in rows:
         name = row["purpose"]
+        if name == "건물 한정 부기" or (name == "근저당권변경" and row.get("debtor_only") and row["amount"] is None):
+            continue
         if name in {"근저당권설정", "근저당권변경"} and not row["amount"]:
             raise ValueError("채권최고액 확인 필요")
         if name == "근저당권설정":
@@ -122,19 +132,36 @@ def evaluate(req: CheckRequest, document: dict, *, recent_days: int | None = Non
         eul = _active(document["eul"], req.contract_date)
         if not any(r["purpose"] in {"소유권이전", "소유권보존"} for r in gap):
             return unavailable()
-        allowed = RESTRICTIONS | {"소유권이전", "소유권보존", "등기명의인표시", "등기명의인표시변경", "등기명의인표시경정"}
+        allowed = RESTRICTIONS | REVIEW_GAP | {"파산폐지", "강제경매경정", "가압류변경", "민간임대주택등기", "소유권이전", "소유권보존", "등기명의인표시", "등기명의인표시변경", "등기명의인표시경정"}
         if any(r["purpose"] not in allowed for r in gap):
             return unavailable()
-        loan, total, dates = _mortgages(eul)
+        leases = [r for r in eul if r["purpose"] == "주택임차권"]
+        other_rights = {"전세권설정", "전세권이전", "전세권가처분", "근저당권부채권근질권설정"}
+        loan, total, dates = _mortgages(r for r in eul if r["purpose"] not in other_rights | {"주택임차권"})
         limits = [
-            _ref(r) + (", 신탁 표시" if r.get("trust") else "")
+            "갑구 " + _ref(r) + (", 신탁 표시" if r.get("trust") else "")
             for r in gap if r["purpose"] in RESTRICTIONS or r.get("trust")
         ]
-        evidence = "갑구 " + (" / ".join(limits) or "계약일 기준 확인 대상 권리 제한 기록 없음")
-        restriction = _checked(RESTRICTION, not limits, evidence)
+        # 보증금이 불명확해도 임차권 등기 자체는 권리 제한 근거다.
+        deposits = [row.get("deposit") for row in leases]
+        tenant_total = None if None in deposits else sum(deposits)
+        for row, amount in zip(leases, deposits):
+            label = "미확인" if amount is None else f"{amount:,}원"
+            limits.append(f"을구 {_ref(row)}, 보증금 {label}")
+        review = ["갑구 " + _ref(r) for r in gap if r["purpose"] in REVIEW_GAP]
+        review.extend("을구 " + _ref(r) for r in eul if r["purpose"] in other_rights)
+        if review:
+            review = ["별도 확인 필요 " + " / ".join(review)]
+        evidence = " / ".join(limits + review) or "갑구·을구 계약일 기준 확인 대상 권리 제한 기록 없음"
+        if review and not limits:
+            restriction = ItemResult(id=RESTRICTION, status=ItemStatus.UNREADABLE,
+                                     source=SOURCE, evidence=evidence)
+        else:
+            restriction = _checked(RESTRICTION, not limits, evidence)
         last = next((r for r in reversed(gap) if r["purpose"] == "소유권이전"), None)
         transfer, last_date = _transfer(last, req.contract_date, recent_days)
-        facts = RegistryFacts(senior_debt_total=total, mortgage_dates=dates, last_transfer_date=last_date)
+        facts = RegistryFacts(senior_debt_total=total, tenant_deposit_total=tenant_total,
+                              mortgage_dates=dates, last_transfer_date=last_date)
         return [loan, restriction, transfer, building_item], facts
     except (KeyError, ValueError, TypeError):
         return unavailable()
