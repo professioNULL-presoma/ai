@@ -34,11 +34,20 @@ def _building(data):
             use = "업무시설(오피스텔)"
         elif type(data.residential) is bool:
             use = "주택" if data.residential else "주택 외"
+    hint = "확인 필요. 정부24에서 최신 건축물대장 원본의 위반건축물 표시와 변동사항을 확인해 주세요."
+    # 주택 외 용도가 확인되면 위반 표시를 조회하지 못해도 용도 기준은 미통과다.
+    if data is not None and data.residential is False and not data.officetel:
+        label = "미확인"
+        if type(data.violation) is bool and not data.unreadable:
+            label = "있음" if data.violation else "없음"
+        return ItemResult(**args, status=ItemStatus.CHECKED, passed=False,
+                          evidence=f"용도 주택 외(주거 용도 기준 미통과). 위반건축물 표시 {label}. {hint}")
     if data is None or type(data.violation) is not bool or data.unreadable:
         invalid = data is not None and (data.unreadable or data.violation is not None)
-        hint = "확인 필요. 정부24에서 최신 건축물대장 원본의 위반건축물 표시와 변동사항을 확인해 주세요."
         return ItemResult(**args, status=ItemStatus.UNREADABLE if invalid else ItemStatus.MISSING,
                           evidence=(f"용도 {use}. " if use else "") + hint)
+    if not data.violation and not use:
+        return ItemResult(**args, status=ItemStatus.MISSING, evidence="용도 미확인. " + hint)
     label = "있음" if data.violation else "없음"
     return ItemResult(**args, status=ItemStatus.CHECKED, passed=not data.violation,
                       evidence=f"위반건축물 표시 {label}, 용도 {use or '미확인'}")

@@ -4,7 +4,12 @@ from typing import Protocol
 from engine.registry import BuildingFacts, run
 from engine.schema import CheckRequest
 
-HOUSING = frozenset({"단독주택", "다가구주택", "다세대주택", "연립주택", "아파트"})
+NON_HOUSING = frozenset({
+    "주택외", "근린생활시설", "제1종근린생활시설", "제2종근린생활시설", "1종근린생활시설", "2종근린생활시설",
+    "업무시설", "판매시설", "숙박시설", "창고시설", "공장", "교육연구시설", "의료시설", "운동시설",
+    "위락시설", "문화및집회시설", "종교시설", "자동차관련시설", "노유자시설", "수련시설", "운수시설",
+})
+HOUSING = frozenset({"공동주택", "다중주택", "단독주택", "다가구주택", "다세대주택", "연립주택", "아파트"})
 
 
 class BuildingSnapshot(Protocol):
@@ -21,10 +26,18 @@ def from_snapshot(snapshot: BuildingSnapshot | None) -> BuildingFacts | None:
     # 원문을 전달하지 않고 허용된 용도만 근거에 남긴다.
     use = snapshot.building_use
     use = "".join(use.split()) if isinstance(use, str) else ""
+    # 알 수 없는 용도를 비주택으로 단정하지 않는다.
+    category = use.partition("(")[0]
+    officetel = use in {"오피스텔", "업무시설(오피스텔)"}
+    residential = None
+    if category in HOUSING:
+        residential = True
+    elif not officetel and category in NON_HOUSING:
+        residential = False
     return BuildingFacts(
         snapshot.violation if type(snapshot.violation) is bool else None,
-        True if use in HOUSING else None,
-        officetel=use in {"오피스텔", "업무시설(오피스텔)"},
+        residential,
+        officetel=officetel,
         unreadable=snapshot.violation is not None and type(snapshot.violation) is not bool,
     )
 

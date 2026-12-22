@@ -62,7 +62,7 @@ class RegistryChecks(unittest.TestCase):
             self.assertEqual(facts.last_transfer_date, date(2026, 12, 10))
 
     def test_building_independent(self):
-        for violation, home, result in [(True, True, False), (False, False, True),
+        for violation, home, result in [(True, True, False), (False, False, False),
                                         (None, True, None), ("N", True, None), (False, True, True)]:
             items, facts = registry.run(self.req, building=registry.BuildingFacts(violation, home))
             self.assertIs(items[3].passed, result)
