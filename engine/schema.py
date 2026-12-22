@@ -12,6 +12,7 @@ from typing import Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from engine import ENGINE_VERSION
+from legal.models import LawRef
 
 DISCLAIMER = (
     "이 결과는 국토교통부, 주택도시보증공사(HUG) 등 공공기관 자료와 대법원 판례를 바탕으로 만든 확인 기준을 "
@@ -130,7 +131,8 @@ class ItemResult(BaseModel):
     threshold: int | float | None = Field(default=None, description="비교한 기준값")
     evidence: str | None = Field(default=None, description="확인한 사실 문장. 결론 표현 금지")
     source: str | None = Field(default=None, description="기준의 출처")
-    precedents: list[str] = Field(default_factory=list, description="관련 판례 사건번호")
+    law_refs: list[LawRef] = Field(default_factory=list, description="관련 법령 조문 (공식 출처에서 확인한 것만)")
+    precedents: list[str] = Field(default_factory=list, description="관련 대법원 판례 사건번호. 참고 정보")
 
     @field_validator("evidence")
     @classmethod

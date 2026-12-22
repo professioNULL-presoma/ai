@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.common import DocumentPage, Evidence, LlmMeta
 from app.schemas.extract import ExtractResponse
+from legal.models import LawRef, PrecedentRef
 
 Category = Literal["MUST_KNOW", "DISCUSS", "MISSING"]
 RiskLevel = Literal["CAUTION", "CHECK", "GOOD"]
@@ -51,6 +52,7 @@ class LlmFinding(BaseModel):
     actions: list[str]
     evidence: list[LlmEvidence]
     question: str = Field(description="CAUTION·CHECK는 집주인에게 물어볼 질문 한 문장, GOOD은 빈 문자열")
+    ref_ids: list[str] = Field(description="참고 자료 목록에서 이 지적과 직접 관련된 자료 id 0~3개. 분명하지 않으면 빈 목록")
 
 
 class ReviewLlmOutput(BaseModel):
@@ -58,13 +60,6 @@ class ReviewLlmOutput(BaseModel):
 
 
 # ---------- 응답 ----------
-
-class LawRef(BaseModel):
-    law_name: str
-    article: str
-    text: str
-    effective_date: str | None
-
 
 class Finding(BaseModel):
     id: str = Field(description="응답 안에서만 고유 (f1, f2 …)")
@@ -76,7 +71,8 @@ class Finding(BaseModel):
     actions: list[str]
     evidence: list[Evidence]
     question: str | None = Field(description="집주인에게 물어볼 질문. GOOD은 null")
-    law_refs: list[LawRef] = Field(description="법령 근거. RAG 붙기 전까지는 []")
+    law_refs: list[LawRef] = Field(description="관련 법령 조문. 서버가 공식 출처 자료에서 확인한 것만 (없으면 [])")
+    precedents: list[PrecedentRef] = Field(default_factory=list, description="관련 대법원 판례. 참고 정보로만 표시")
 
     @model_validator(mode="after")
     def _question_rule(self) -> "Finding":
