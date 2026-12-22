@@ -153,7 +153,7 @@ def test_summary_without_contract_uses_only_final_findings(llm_client):
 def test_summary_other_topic_does_not_repeat_word(llm_client):
     only_other = ReviewLlmOutput(findings=[
         _finding(risk_level="CAUTION", topic="OTHER",
-                 evidence=[LlmEvidence(page=2, clause_label=None, quote="흡연 시 위약금 100만원")]),
+                 evidence=[LlmEvidence(page=1, clause_label="제1조", quote="매월 25일에 지불한다.")]),
     ])
     summary = llm_client({ReviewLlmOutput: only_other}).post("/review", json={"pages": PAGES}).json()["summary"]
     assert "이 조건 조건" not in summary
