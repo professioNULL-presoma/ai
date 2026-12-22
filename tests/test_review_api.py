@@ -150,6 +150,20 @@ def test_summary_without_contract_uses_only_final_findings(llm_client):
     assert "흡연" not in body["summary"]
 
 
+def test_summary_other_topic_does_not_repeat_word(llm_client):
+    only_other = ReviewLlmOutput(findings=[
+        _finding(risk_level="CAUTION", topic="OTHER",
+                 evidence=[LlmEvidence(page=2, clause_label=None, quote="흡연 시 위약금 100만원")]),
+    ])
+    summary = llm_client({ReviewLlmOutput: only_other}).post("/review", json={"pages": PAGES}).json()["summary"]
+    assert "이 조건 조건" not in summary
+    assert "특히 주의할 점은 계약 전에 꼭 확인해 보세요." in summary
+
+    mixed = ReviewLlmOutput(findings=only_other.findings + [REVIEW_OUT.findings[1]])
+    summary = llm_client({ReviewLlmOutput: mixed}).post("/review", json={"pages": PAGES}).json()["summary"]
+    assert "특히 보증금 공제 조건은" in summary and "이 조건" not in summary
+
+
 def test_won_format():
     from app.services.review import _won
 
