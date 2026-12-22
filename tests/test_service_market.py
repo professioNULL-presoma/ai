@@ -242,6 +242,33 @@ def test_check_scores_whole_building_from_user_deposits(client, monkeypatch, amo
     assert result.score.passed == 1 + int(passed is True)
 
 
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize("other", [0, 69_999_999, 70_000_000])
+def test_check_keeps_known_lease_amounts_when_another_is_unreadable(client, monkeypatch, whole, other):
+    from tests.test_house_flow import BUILDING, OFFICE
+
+    mock_data(monkeypatch)
+    snapshot = BUILDING if whole else replace(OFFICE, public_price=100_000_000)
+    monkeypatch.setattr(market, "lookup", lambda *_: snapshot)
+    document = pdf("1 주택임차권 2024년3월1일 보증금 금70,000,000원\n2 주택임차권 2024년4월1일")
+    monkeypatch.setattr(storage, "download_from_s3", Mock(return_value=(document, "application/pdf")))
+    body = dict(REQ.model_dump(mode="json"), deposit=70_000_000, other_deposits=other, user_checks={})
+    response = client.post("/check", json=body)
+    assert response.status_code == 200
+    result = CheckResponse.model_validate_json(response.content)
+    items = {item.id: item for item in result.items}
+    assert items["title_restriction"].passed is False
+    assert items["guarantee_insurance"].passed is None
+    senior = items["senior_debt_ratio"]
+    if other < 70_000_000:
+        assert senior.status == "missing" and "불일치" in senior.evidence
+        assert senior.value is senior.threshold is senior.passed is None
+    else:
+        assert senior.status == "checked" and senior.passed is False
+        assert senior.value == (1.75 if whole else 1.4)
+    assert "_tenant_deposit_subtotal" not in response.text
+
+
 @pytest.mark.parametrize("amount", [False, True, -1, "0", 1.5])
 def test_check_rejects_non_won_other_deposits_before_lookups(client, monkeypatch, amount):
     monkeypatch.setattr(market, "load_snapshot", lambda *_a, **_k: pytest.fail("외부 조회"))
