@@ -148,3 +148,23 @@ def test_recall_target_uses_evidence():
     recall, evidence = [line for line in text.splitlines() if "재현율" in line or "└" in line][:2]
     assert "목표" not in recall
     assert "목표 90.0% 미달" in evidence
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (None, None), ("", None), ("  ", None), ("null", None), ("미정", None), ("미확인", None),
+    (0, 0), (" 0 ", 0), ("25000000", 25_000_000),
+])
+def test_local_request_keeps_confirmed_other_deposits_separate(raw, expected):
+    row = dict(address="가상시 예시로 1", deposit="50000000", contract_date="2024-01-10")
+    assert run_eval.build_request(row).other_deposits is None
+    req = run_eval.build_request(dict(row, other_deposits=raw))
+    assert req.other_deposits == expected
+    assert req.registry_s3_key is None and req.user_checks == {}
+
+
+@pytest.mark.parametrize("bad", ["-1", -1, "+1", "10,000", "10원", "1.0", "1e5", "2_500", True, 1.5])
+def test_local_request_rejects_invalid_other_deposits(bad):
+    row = dict(address="가상시 예시로 1", deposit="50000000", contract_date="2024-01-10",
+               other_deposits=bad)
+    with pytest.raises(ValueError, match="other_deposits"):
+        run_eval.build_request(row)

@@ -185,3 +185,23 @@ def test_preflight_live_sample_respects_contract_cutoff_and_month_limit(monkeypa
     assert lookup.call_args.args[1] == date(2026, 12, 17)
     assert lookup.call_args.kwargs == {"max_months": 24}
     assert REQ.address not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("amount,expected", [
+    ("30000000", "110.00%"), ("20000000", "100.00%"), ("0", "불일치"), ("", "등기 기준 참고 비율"),
+])
+def test_eval_checks_registered_amount_without_adding_it_twice(monkeypatch, tmp_path, amount, expected):
+    mock_data(monkeypatch)
+    (tmp_path / "sample.pdf").write_bytes(pdf(LEASE))
+    row = dict(case_id="S02", address=REQ.address, deposit=str(REQ.deposit), contract_date=REQ.contract_date.isoformat(),
+               registry_pdf="sample.pdf", other_deposits=amount)
+    _, result = run_eval.evaluate_case(
+        row, tmp_path, run_eval.DEFAULT, max_months=12, policy=RatioPolicy.review(),
+    )
+    items = {item.id: item for item in result.items}
+    senior = items["senior_debt_ratio"]
+    assert expected in senior.evidence
+    assert senior.value is senior.threshold is senior.passed is None
+    assert items["guarantee_insurance"].threshold is None
+    if amount == "30000000":
+        assert "130.00%" not in senior.evidence

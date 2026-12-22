@@ -3,6 +3,7 @@
 정답 파일(csv) 한 줄이 매물 하나다.
     case_id, label(피해/정상/불확실), answer_grade, answer_source, split
     입력: fixture(tests/fixtures 폴더 이름) 또는 address·deposit·monthly_rent·contract_date·registry_pdf
+    다른 임차인 보증금 합계: other_deposits(원), 미확인은 빈칸. 0은 확인한 0원
     항목 정답: 항목 id 칸에 true/false. 모르면 빈칸
 
 사용자 체크 4개는 평가에서 항상 비운다. 평가에는 사용자가 없고, HUG 임대인 사고 이력은
@@ -82,6 +83,23 @@ def _bool(text: str) -> bool | None:
     return None
 
 
+class _EvalRequest(CheckRequest):
+    """기존 서버 형식에서도 로컬 평가에 한해 사용자 확인액을 보존한다."""
+    other_deposits: int | None = None
+
+
+def _other_deposits(raw: str | int | None) -> int | None:
+    if raw is None or (isinstance(raw, str) and raw.strip().lower() in {"", "null", "미정", "미확인"}):
+        return None
+    if type(raw) is int and raw >= 0:
+        return raw
+    if isinstance(raw, str):
+        digits = raw.strip()
+        if digits.isascii() and digits.isdecimal():
+            return int(digits)
+    raise ValueError("other_deposits는 원 단위의 0 이상 정수로 입력하거나 비워 주세요.")
+
+
 def build_request(row: dict) -> CheckRequest:
     if row.get("fixture"):
         data = json.loads((FIXTURES / row["fixture"] / "request.json").read_text(encoding="utf-8"))
@@ -93,7 +111,10 @@ def build_request(row: dict) -> CheckRequest:
             "contract_date": date.fromisoformat(row["contract_date"]),
         }
     data["user_checks"] = {}
-    return CheckRequest.model_validate(data)
+    if "other_deposits" in row:
+        data["other_deposits"] = _other_deposits(row["other_deposits"])
+    model = CheckRequest if "other_deposits" in CheckRequest.model_fields else _EvalRequest
+    return model.model_validate(data)
 
 
 def _check_case(req: CheckRequest, row: dict, base: Path, cfg: ScoringConfig,
