@@ -2,6 +2,7 @@
 
 - 점수 대상은 안내 항목 2개를 뺀 11개다.
 - missing·unreadable은 분모에 넣지 않고 score.missing에 센다. 결과에 아예 없는 항목도 missing으로 센다.
+- 등기부 항목(근저당·권리 제한·최근 이전)을 하나도 확인하지 못하면 등급을 매기지 않는다 (grade=None, 1단계 결과).
 - 확인한 항목이 점수 대상의 절반 미만이면 통과율과 상관없이 확인 필요로 둔다 (확인 범위가 좁은데 양호로 보이지 않게).
 """
 
@@ -18,6 +19,8 @@ from engine.schema import (
 )
 
 SCORED_IDS = frozenset(ItemId) - INFO_ITEM_IDS
+# 하나라도 확인돼야 등기부를 읽은 것으로 보고 등급을 매긴다.
+REGISTRY_IDS = frozenset({ItemId.PRIOR_MORTGAGE, ItemId.TITLE_RESTRICTION, ItemId.RECENT_TRANSFER})
 
 USER_CHECK_SOURCE = "사용자 직접 확인"
 _USER_CHECK_LABEL = {
@@ -66,7 +69,7 @@ def score(items: list[ItemResult]) -> Score:
     )
 
 
-def grade(items: list[ItemResult], s: Score, cfg: ScoringConfig = DEFAULT) -> tuple[Grade, str]:
+def grade(items: list[ItemResult], s: Score, cfg: ScoringConfig = DEFAULT) -> tuple[Grade | None, str]:
     """(등급, 안내 문구). 문구는 확인 범위와 사실만 말하고 결론은 쓰지 않는다."""
     scope = f"점수 대상 {len(SCORED_IDS)}개 중 {s.checked}개를 확인했고 {s.passed}개가 기준을 통과했습니다."
     if s.missing:
@@ -75,6 +78,11 @@ def grade(items: list[ItemResult], s: Score, cfg: ScoringConfig = DEFAULT) -> tu
     failed = [i.id for i in items if i.id in SCORED_IDS and i.status is ItemStatus.CHECKED and i.passed is False]
     forced = [i for i in failed if cfg.force_rule and i in cfg.force_ids]
 
+    if not any(i.id in REGISTRY_IDS and i.status is ItemStatus.CHECKED for i in items):
+        # 1단계(주소·보증금만): 등기부 없이는 확인 범위가 늘 좁아 등급을 매기지 않는다.
+        return None, assert_no_verdict(
+            f"{scope} 등기부를 올리면 근저당과 권리 제한까지 확인해 등급을 알려 드립니다."
+        )
     if forced:
         names = ", ".join(_LABEL[i] for i in sorted(forced))
         g, tail = Grade.NEEDS_CHECK, f"{names} 항목이 기준을 통과하지 못해 계약 전 직접 확인이 필요합니다."

@@ -7,7 +7,7 @@ from engine import registry, stub
 from engine.check import run_check
 from engine.config import ScoringConfig
 from engine.schema import CheckRequest, Grade, ItemId, ItemResult, ItemStatus, assert_no_verdict
-from engine.scoring import SCORED_IDS, grade, score, user_check_items
+from engine.scoring import REGISTRY_IDS, SCORED_IDS, grade, score, user_check_items
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -28,7 +28,8 @@ def miss(i):
     return ItemResult(id=i, status=ItemStatus.MISSING)
 
 
-ORDER = sorted(SCORED_IDS)
+# 등기부 항목을 앞에 둔다. 등기부 항목이 하나도 확인되지 않으면 등급이 없기 때문이다.
+ORDER = sorted(REGISTRY_IDS) + sorted(SCORED_IDS - REGISTRY_IDS)
 
 
 def test_scored_ids_are_eleven():
@@ -44,7 +45,7 @@ def test_scored_ids_are_eleven():
         ("02_senior_mortgage", Grade.CAUTION),
         ("03_trust", Grade.NEEDS_CHECK),
         ("04_jeonse_ratio_over", Grade.CAUTION),
-        ("05_no_registry", Grade.NEEDS_CHECK),
+        ("05_no_registry", None),  # 등기부 없음 → 1단계, 등급 없음
     ],
 )
 def test_fixture_grades(case, grade_):
@@ -81,11 +82,26 @@ def test_duplicate_item_rejected():
         score([ok(ORDER[0]), ok(ORDER[0])])
 
 
-def test_zero_checked_is_needs_check_even_without_coverage_rule():
+def test_zero_checked_has_no_grade():
     items = [miss(i) for i in ORDER]
     g, notice = grade(items, score(items), ScoringConfig(min_coverage=0))
-    assert g is Grade.NEEDS_CHECK
-    assert "0개를 확인" in notice
+    assert g is None
+    assert "0개를 확인" in notice and "등기부를 올리면" in notice
+
+
+def test_no_registry_item_has_no_grade_even_if_others_pass():
+    # 1단계: 시세·사용자 체크가 다 통과해도 등기부 없이는 등급을 매기지 않는다.
+    items = [miss(i) for i in REGISTRY_IDS] + [ok(i) for i in SCORED_IDS - REGISTRY_IDS]
+    g, notice = grade(items, score(items))
+    assert g is None
+    assert "8개를 확인했고 8개가" in notice
+    assert_no_verdict(notice)
+
+
+def test_one_registry_item_is_enough_for_grade():
+    items = [ok(ItemId.PRIOR_MORTGAGE)] + [miss(i) for i in REGISTRY_IDS - {ItemId.PRIOR_MORTGAGE}]
+    items += [ok(i) for i in SCORED_IDS - REGISTRY_IDS]
+    assert grade(items, score(items))[0] is Grade.GOOD
 
 
 def test_low_coverage_all_pass_is_not_good():
