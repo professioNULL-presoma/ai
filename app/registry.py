@@ -166,6 +166,8 @@ def _entries(lines, section):
             # 증액 내역 등의 별도 금액은 합산하지 않는다. 중복 표기는 미확인으로 둔다.
             value = DEPOSIT.search(body) if body.count("보증금") == 1 else None
             records[rank]["deposit"] = int(value[1].replace(",", "")) if value else None
+        if name in {"근저당권설정", "근저당권변경"} and "공동담보" in body:
+            records[rank]["joint_collateral"] = True
         if debtor_only:
             records[rank]["debtor_only"] = True
         # 같은 순위의 이전일과 신탁 표시를 모두 보존한다.
@@ -338,6 +340,8 @@ def _grid_entries(rows, section):
                 if not targets or records.get(targets[0], {}).get("purpose") != "근저당권설정":
                     raise ValueError("변경 대상 불명")
             if purpose in {"근저당권설정", "근저당권변경"}:
+                if "공동담보" in details:
+                    flags["joint_collateral"] = True
                 value = AMOUNT.search(details)
                 if value and details.count("채권최고액") == 1:
                     amount = int(value[1].replace(",", ""))
@@ -376,17 +380,34 @@ def _grid_entries(rows, section):
     return list(records.values())
 
 
+def _viewed_on(pages):
+    """열람일시만 사용한다. 접수일·발급일로 추정하거나 서로 다른 열람일 중 하나를 고르지 않는다."""
+    dates = set()
+    for page in pages:
+        for line in page.splitlines():
+            match = re.search(r"열람일(?:시|자)?[:：]?(\d{4})년(\d{1,2})월(\d{1,2})일", "".join(line.split()))
+            if match:
+                try:
+                    dates.add(date(*map(int, match.groups())))
+                except ValueError:
+                    return None
+    return dates.pop().isoformat() if len(dates) == 1 else None
+
+
 def _parse_grid(sheets):
     title = _title(_sections([text for text, _ in sheets])["표제부"])
     rows = _grid_rows(sheets)
     return dict(status="parsed" if title else "partial", title=title,
+                viewed_on=_viewed_on(text for text, _ in sheets),
                 gap=_grid_entries(rows["갑구"], "갑구"), eul=_grid_entries(rows["을구"], "을구"))
 
 
 def parse_pages(pages):
+    pages = list(pages)
     groups = _sections(pages)
     title = _title(groups["표제부"])
     return dict(status="parsed" if title else "partial", title=title,
+                viewed_on=_viewed_on(pages),
                 gap=_entries(groups["갑구"], "갑구"), eul=_entries(groups["을구"], "을구"))
 
 
@@ -415,6 +436,7 @@ def read_document(path, *, max_pages=None):
                     return failed
                 pages.append(text)
                 sheets.append((text, clean.extract_tables()))
+            failed["viewed_on"] = _viewed_on(pages)
             if any("순위번호등기목적접수" in "".join(t.split()) for t, _ in sheets):
                 return _parse_grid(sheets)
     except Exception:
