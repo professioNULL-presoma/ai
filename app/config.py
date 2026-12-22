@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -8,6 +9,9 @@ class Settings(BaseSettings):
 
     app_env: str = "local"
     log_level: str = "INFO"
+
+    # 도로명주소 검색 (Juso)
+    juso_confm_key: SecretStr = SecretStr("")
 
     # OCR
     # 모델 이름을 직접 지정할 때 PaddleOCR의 lang 옵션은 무시되므로 인식 모델도 꼭 한국어로 지정
@@ -29,6 +33,10 @@ class Settings(BaseSettings):
     # 단계별 LLM 호출 제한 시간. 가상 계약서 2쪽 실측(조건 정리 17초, 검토 55초)의 약 3~5배
     llm_extract_timeout_sec: int = 90
     llm_review_timeout_sec: int = 180
+
+    # 공공데이터포털 (건축HUB·실거래가)
+    data_go_kr_service_key: SecretStr = SecretStr("")
+    market_max_months: int = 12  # 매매 비교 상한. 개발용 평가에서 24개월과 비교한다.
 
     # S3
     aws_region: str = "ap-northeast-2"
