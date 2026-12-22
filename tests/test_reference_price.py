@@ -93,7 +93,7 @@ def test_actual_sale_wins_and_does_not_use_adjusted_public_price():
     assert guarantee.threshold is None and senior.value == 1.4
 
 
-def test_no_implicit_debt_no_implicit_policy_and_no_intermediate_truncation():
+def test_no_implicit_debt_and_no_intermediate_truncation():
     req = REQ.model_copy(update={"deposit": 5, "monthly_rent": 350_000})
     price, limit, senior = unit(req=req, facts=RegistryFacts(), prior_deposits=None,
                                 public_price=3, policy=RatioPolicy())

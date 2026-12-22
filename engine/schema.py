@@ -83,7 +83,7 @@ class CheckRequest(BaseModel):
     contract_date: date = Field(description="계약일")
     registry_s3_key: str | None = Field(default=None, description="마스킹한 등기부 PDF의 S3 키")
     other_deposits: int | None = Field(
-        default=None, ge=0,
+        default=None, ge=0, strict=True,
         description="사용자가 확인한 다른 임차인 보증금 합계(원). 다가구처럼 등기부에 안 나오는 경우에 쓴다. 모르면 null",
     )
     user_checks: dict[str, bool | None] = Field(

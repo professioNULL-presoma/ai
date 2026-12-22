@@ -17,16 +17,16 @@ _REGISTRY = "등기부 을구 근저당 채권최고액 합계"
 
 
 class RatioPolicy(BaseModel):
-    """내부 비교 기준. 미합의 상태에서는 비율만 제공한다."""
+    """집사 비교 상한. 항목별로 None을 지정하면 수치만 제공한다."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-    jeonse_limit: Decimal | None = Field(default=None, gt=0)
-    senior_limit: Decimal | None = Field(default=None, gt=0)
+    jeonse_limit: Decimal | None = Field(default=Decimal("0.70"), gt=0)
+    senior_limit: Decimal | None = Field(default=Decimal("1.26"), gt=0)
 
     @classmethod
     def review(cls) -> "RatioPolicy":
-        """팀 검토용 비교선. 보증 가입 심사와는 별개이며 호출자가 직접 선택한다."""
-        return cls(jeonse_limit=Decimal("0.90"), senior_limit=Decimal("1.26"))
+        """기존 90% 제안과 비교하는 평가 전용 설정. 서비스 기본값은 70%다."""
+        return cls(jeonse_limit=Decimal("0.90"))
 
 
 class HugInputs(BaseModel):
@@ -66,7 +66,7 @@ def _deposit_issue(other: int | None, registered: int | None, prior: int | None)
 
 def _other_note(other: int, registered: int | None) -> str:
     note = "등기액 미확인" if registered is None else f"등기액 {registered:,}원 별도 가산 없음"
-    return f"사용자 확인 다른 임차인 보증금 합계 {other:,}원({note})"
+    return f"사용자 입력 다른 임차인 보증금 합계 {other:,}원({note}, 실제 선순위 별도 확인)"
 
 
 def _compare(item_id: ItemId, numerator: int, denominator: int, limit: Decimal | None,
@@ -170,7 +170,7 @@ def calculate(
     building_use: str | None = None, sale_no_match: bool = False, sale_months: int = 12,
     registered_deposits: int | None = None,
 ) -> list[ItemResult]:
-    """금액은 원, 비율은 1이 100%다. 확인된 선순위 보증금이 없을 때만 0을 전달한다."""
+    """prior_deposits는 별도로 확인한 선순위 합계다. 미확인 시 합산 비율에만 사용자 입력을 적용한다."""
     jeonse, senior = ItemId.JEONSE_RATIO, ItemId.SENIOR_DEBT_RATIO
     sale_source = (sale_source or "").strip()
     public_source = (public_source or "").strip()
@@ -210,44 +210,48 @@ def calculate(
     debt = confirmed_debt(facts, as_of=req.contract_date)
     if not _available(debt, debt_status):
         debt = None
-    prior = prior_deposits if _available(prior_deposits, None) else None
-    # #37 이전 요청도 받는다. 사용자 합계나 등기액만으로는 선순위를 확정할 수 없다.
-    other = getattr(req, "other_deposits", None)
-    if registered_deposits is None:
-        registered_deposits = getattr(facts, "tenant_deposit_total", None)
-    issue = _deposit_issue(other, registered_deposits, prior_deposits) if debt is not None else None
+    # 보증 심사에는 별도로 확인한 선순위 금액만 쓴다. 전체 합계를 다시 더하지 않는다.
+    confirmed_prior = prior_deposits if _available(prior_deposits, None) else None
+    if debt is None:
+        registered_deposits = None
+    elif registered_deposits is None:
+        registered_deposits = facts.tenant_deposit_total
+    issue = _deposit_issue(req.other_deposits, registered_deposits, prior_deposits) if debt is not None else None
     if issue:
         return [
             sale_item, _pending(ItemId.GUARANTEE_INSURANCE, _HUG, issue, debt_status),
             _pending(senior, public_basis, issue, public_status, debt_status),
         ]
-    reference = other if other is not None else registered_deposits
-    if prior_deposits is None and _available(reference, debt_status) and debt is not None and has_public:
-        total = debt + reference + req.deposit
+    if prior_deposits is None:
+        prior_deposits = req.other_deposits
+    has_prior = _available(prior_deposits, None)
+    if (prior_deposits is None and _available(registered_deposits, debt_status)
+            and debt is not None and has_public):
+        total = debt + registered_deposits + req.deposit
         pct = round(Fraction(total * 10_000, public_price))
-        if other is not None:
-            note = _other_note(other, registered_deposits)
-            basis, source = "사용자 확인", "다른 임차인 보증금 사용자 확인"
-        else:
-            note = f"주택임차권 보증금 {registered_deposits:,}원"
-            basis, source = "등기", "등기부 을구 주택임차권"
         senior_item = _pending(
-            senior, f"{public_basis} · {source}",
-            f"채권최고액 {debt:,}원, {note}, 내 보증금 {req.deposit:,}원. "
-            f"{public_label} {public_price:,}원 대비 {basis} 기준 참고 비율 {pct // 100}.{pct % 100:02d}% "
+            senior, f"{public_basis} · 등기부 을구 주택임차권",
+            f"채권최고액 {debt:,}원, 주택임차권 보증금 {registered_deposits:,}원, 내 보증금 {req.deposit:,}원. "
+            f"{public_label} {public_price:,}원 대비 등기 기준 참고 비율 {pct // 100}.{pct % 100:02d}% "
             "(점수 제외). 임차권의 순위와 미등기 임차인의 보증금 확인 필요",
         )
-    elif debt is None or prior is None or not has_public:
-        debt_note = "채권최고액 미확인" if debt is None else f"채권최고액 {debt:,}원"
-        prior_note = "선순위 보증금 미확인" if prior is None else f"선순위 보증금 {prior:,}원"
-        senior_item = _pending(
-            senior, public_basis, f"{debt_note}, {prior_note}. 합산하려면 두 금액과 {public_label} 근거 필요",
-            public_status, debt_status,
-        )
     else:
-        senior_item = _compare(
-            senior, debt + prior + req.deposit, public_price, policy.senior_limit, public_basis,
-            f"채권최고액 {debt:,}원, 선순위 보증금 {prior:,}원, 내 보증금 {req.deposit:,}원, "
-            f"{public_label} {public_price:,}원",
-        )
-    return [sale_item, _guarantee(req, debt, debt_status, prior, hug), senior_item]
+        if not has_prior:
+            prior_note = "선순위 보증금 미확인"
+        elif confirmed_prior is None:
+            prior_note = _other_note(prior_deposits, registered_deposits)
+            public_basis += " · 다른 임차인 보증금 사용자 입력"
+        else:
+            prior_note = f"선순위 보증금 {confirmed_prior:,}원"
+        debt_note = "채권최고액 미확인" if debt is None else f"채권최고액 {debt:,}원"
+        if debt is None or not has_prior or not has_public:
+            senior_item = _pending(
+                senior, public_basis, f"{debt_note}, {prior_note}. 합산하려면 두 금액과 {public_label} 근거 필요",
+                public_status, debt_status,
+            )
+        else:
+            senior_item = _compare(
+                senior, debt + prior_deposits + req.deposit, public_price, policy.senior_limit, public_basis,
+                f"{debt_note}, {prior_note}, 내 보증금 {req.deposit:,}원, {public_label} {public_price:,}원",
+            )
+    return [sale_item, _guarantee(req, debt, debt_status, confirmed_prior, hug), senior_item]

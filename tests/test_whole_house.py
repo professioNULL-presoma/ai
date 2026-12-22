@@ -66,18 +66,43 @@ def test_missing_mismatched_or_stale_material_never_generates_a_ratio(options):
         assert item.source and item.evidence and "%" not in item.evidence
 
 
-@pytest.mark.parametrize("other, registered, sale_pct, public_pct", [
-    (0, 0, "30.00%", "75.00%"),
-    (20_000_000, 10_000_000, "40.00%", "100.00%"),
-    (20_000_000, None, "40.00%", "100.00%"),
+@pytest.mark.parametrize("other, registered, sale_pct, public_ratio", [
+    (0, 0, "30.00%", 0.75),
+    (20_000_000, 10_000_000, "40.00%", 1.0),
+    (20_000_000, None, "40.00%", 1.0),
 ])
-def test_user_total_alone_only_shows_whole_building_reference(other, registered, sale_pct, public_pct):
+def test_user_total_scores_building_only(other, registered, sale_pct, public_ratio):
     sale, limit, senior = run(evidence=None, other=other, registered=registered)
     assert "호별 전세가율 산정 불가" in sale.evidence and sale_pct in sale.evidence
-    assert f"건물 전체 참고 비율 {public_pct}" in senior.evidence and "점수 제외" in senior.evidence
+    assert senior.value == public_ratio and senior.threshold == 1 and senior.passed is True
+    assert "사용자 입력" in senior.source and "실제 선순위 별도 확인" in senior.evidence
     assert "선순위" in limit.evidence
-    for item in (sale, limit, senior):
+    for item in (sale, limit):
         assert item.status == "missing" and item.value is item.passed is item.threshold is None
+
+
+@pytest.mark.parametrize("other,passed", [
+    (None, None), (0, True), (70_799_999, True), (70_800_000, True), (70_800_001, False),
+])
+def test_other_deposits_from_request_and_default_limit(other, passed):
+    req = CheckRequest(address="가상 다가구", contract_date=DAY, deposit=10_000_000, monthly_rent=0,
+                       other_deposits=other)
+    facts = RegistryFacts(senior_debt_total=20_000_000, mortgage_dates=[DAY], tenant_deposit_total=0)
+    _, limit, senior = calculate_whole_house(req, facts, building_id="가상동A", public_price=80_000_000,
+                                             public_source="가상 개별주택가격", hug=HUG)
+    assert limit.status == "missing" and limit.threshold is None
+    assert senior.passed is passed
+    if other is None:
+        assert senior.status == "missing" and senior.value is senior.threshold is None
+    else:
+        assert senior.status == "checked" and senior.threshold == 1.26
+        assert senior.value == (30_000_000 + other) / 80_000_000
+
+
+def test_partial_proof_with_no_confirmed_priority_uses_input_only_for_ratio():
+    _, limit, senior = run(updates={"prior_deposits": None}, other=20_000_000)
+    assert senior.passed is True and senior.value == 1
+    assert limit.status == "missing" and limit.threshold is None
 
 
 @pytest.mark.parametrize("changes", [
@@ -103,7 +128,7 @@ def test_unreadable_registry_overrides_cached_values():
 
 
 def test_explicit_zero_and_no_policy():
-    sale, limit, senior = run(debt=0, policy=RatioPolicy(),
+    sale, limit, senior = run(debt=0, policy=RatioPolicy(senior_limit=None),
                               updates=dict(prior_deposits=0, junior_priority=0, vacant_priority=0))
     assert "5.00%" in sale.evidence
     assert limit.threshold == 90_000_000 and limit.passed is True

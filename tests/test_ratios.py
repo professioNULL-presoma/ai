@@ -4,8 +4,6 @@ from pydantic import ValidationError
 from engine.market.ratios import HugInputs, RatioPolicy, calculate
 from engine.schema import CheckRequest, RegistryFacts
 
-# 모두 합성 자료. 두 비율의 경계값은 비교 로직을 검증하기 위한 테스트 설정이다.
-POLICY = RatioPolicy(jeonse_limit="0.7", senior_limit="1.26")
 HUG = HugInputs(
     house_price=140_000_000, price_source="가상 다세대 공시가격 140%",
     capital_area=False, debt_confirmed=True,
@@ -16,11 +14,11 @@ def run(deposit=100_000_000, rent=0, debt=0, dates=None, other=None, registered=
     req = CheckRequest(address="가상구 테스트로", contract_date="2026-12-20",
                        deposit=deposit, monthly_rent=rent)
     defaults = dict(sale_price=150_000_000, sale_source="가상 실거래", public_price=100_000_000,
-                    public_source="가상 공시가격", prior_deposits=0, policy=POLICY, hug=HUG)
+                    public_source="가상 공시가격", prior_deposits=0, hug=HUG)
     if dates is None:
         dates = ["2024-01-01"] if debt else []
     facts = RegistryFacts(senior_debt_total=debt, mortgage_dates=dates)
-    # 새 입력이 없는 공통 규격에서도 동일한 가상 금액으로 경계를 확인한다.
+    # 이미 구성된 내부 모델에 잘못된 값을 넣은 경우도 검증한다.
     if other is not None:
         req = req.model_copy(update={"other_deposits": other})
     if registered is not None:
@@ -38,7 +36,7 @@ def test_conflicting_debt_holds_both_amount_comparisons(debt, dates):
 
 
 def test_unknown_thresholds_still_show_numbers_without_scoring():
-    items = run(policy=RatioPolicy(), hug=None)
+    items = run(policy=RatioPolicy(jeonse_limit=None, senior_limit=None), hug=None)
     assert [i.id for i in items] == ["jeonse_ratio", "guarantee_insurance", "senior_debt_ratio"]
     assert [i.value for i in items] == [2 / 3, None, 1]
     assert all(i.status == "missing" and i.passed is None and i.threshold is None for i in items)
@@ -62,7 +60,9 @@ def test_review_thresholds_require_opt_in_and_leave_guarantee_separate(delta, pa
     assert (sale.threshold, senior.threshold) == (0.90, 1.26)
     assert sale.passed is senior.passed is passed
     assert guarantee.status == "missing" and guarantee.threshold is guarantee.passed is None
-    assert all(i.threshold is None for i in run(policy=RatioPolicy(), **options))
+    default_sale, _, default_senior = run(**options)
+    assert default_sale.threshold == 0.7 and default_sale.passed is False
+    assert default_senior == senior
 
 
 @pytest.mark.parametrize("amount, pct", [(0, "110.00%"), (20_000_000, "130.00%")])
@@ -96,15 +96,39 @@ def test_no_registered_reference_from_unknown_or_stale_values(changes):
     assert limit.passed is senior.passed is senior.threshold is senior.value is None
 
 
-@pytest.mark.parametrize("other, registered, pct", [
-    (0, 0, "110.00%"), (20_000_000, None, "130.00%"),
-    (20_000_000, 20_000_000, "130.00%"), (30_000_000, 20_000_000, "140.00%"),
+@pytest.mark.parametrize("other, registered, ratio", [
+    (0, 0, 1.1), (20_000_000, None, 1.3),
+    (20_000_000, 20_000_000, 1.3), (30_000_000, 20_000_000, 1.4),
 ])
-def test_user_total_is_never_added_to_registered_leases_or_scored(other, registered, pct):
+def test_user_total_counts_once_for_ratio_only(other, registered, ratio):
     _, limit, senior = run(debt=10_000_000, other=other, registered=registered, prior_deposits=None)
-    assert f"사용자 확인 기준 참고 비율 {pct}" in senior.evidence
+    assert senior.status == "checked" and senior.threshold == 1.26
+    assert senior.value == ratio and senior.passed is (ratio <= 1.26)
+    assert "사용자 입력" in senior.source and "실제 선순위 별도 확인" in senior.evidence
     assert ("등기액 미확인" if registered is None else "별도 가산 없음") in senior.evidence
-    assert limit.passed is limit.threshold is senior.passed is senior.threshold is senior.value is None
+    assert limit.passed is limit.threshold is None
+
+
+@pytest.mark.parametrize("delta,passed", [(-1, True), (0, True), (1, False)])
+def test_request_defaults_and_one_won_boundaries(delta, passed):
+    req = CheckRequest(address="가상동", contract_date="2026-12-20", deposit=70_000_000 + delta,
+                       monthly_rent=0, other_deposits=36_000_000)
+    facts = RegistryFacts(senior_debt_total=20_000_000, mortgage_dates=["2024-01-01"],
+                          tenant_deposit_total=10_000_000)
+    sale, limit, senior = calculate(req, facts, sale_price=100_000_000, sale_source="가상 매매",
+                                    public_price=100_000_000, public_source="가상 공시가격", hug=HUG)
+    assert (sale.threshold, senior.threshold) == (0.70, 1.26)
+    assert sale.passed is senior.passed is passed
+    assert senior.value == (126_000_000 + delta) / 100_000_000
+    assert limit.status == "missing" and limit.threshold is None
+
+
+@pytest.mark.parametrize("status", ["missing", "unreadable"])
+def test_user_total_never_revives_stale_registry_amount(status):
+    _, limit, senior = run(debt_status=status, other=0, registered=13_000_000, prior_deposits=None)
+    assert limit.status == senior.status == status
+    assert senior.value is senior.passed is None
+    assert "13,000,000" not in senior.evidence
 
 
 @pytest.mark.parametrize("other", [0, 9_999_999, -1, False, "10000000"])
@@ -113,6 +137,12 @@ def test_conflicting_or_malformed_user_total_never_confirms_a_comparison(other):
     assert sale.passed is True
     assert "사용자가 입력한" in senior.evidence
     assert senior.passed is senior.value is limit.passed is limit.threshold is None
+
+
+@pytest.mark.parametrize("bad", [False, True, "0", 0.5, -1])
+def test_other_deposits_requires_won_amount_without_coercion(bad):
+    with pytest.raises(ValidationError):
+        CheckRequest(address="가상동", contract_date="2026-12-20", deposit=1, monthly_rent=0, other_deposits=bad)
 
 
 def test_verified_priority_is_not_all_other_deposits():
