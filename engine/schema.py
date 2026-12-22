@@ -87,6 +87,13 @@ class CheckRequest(BaseModel):
         description="사용자 직접 체크. 키: contract_party, deposit_account, tax_arrears, landlord_hug_list",
     )
 
+    @field_validator("address")
+    @classmethod
+    def _address_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("주소가 비어 있습니다")
+        return v.strip()
+
     @field_validator("user_checks")
     @classmethod
     def _known_user_checks(cls, v: dict[str, bool | None]) -> dict[str, bool | None]:
