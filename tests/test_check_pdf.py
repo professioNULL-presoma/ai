@@ -65,7 +65,9 @@ def verify_pdf(monkeypatch, data, status, debt, *, submitted=True):
     assert len(result.items) == len(rows) == 13
     assert rows["prior_mortgage"].value == debt
     assert rows["recent_transfer"].passed is None
-    assert rows["illegal_building"].status == "unreadable"
+    building = rows["illegal_building"]
+    assert building.status == "missing" and building.passed is None
+    assert "정부24" in building.evidence
     assert rows["jeonse_ratio"].passed
     for item in ["prior_mortgage", "title_restriction", "guarantee_insurance",
                  "senior_debt_ratio", "priority_repayment"]:
@@ -131,15 +133,21 @@ def test_contract_cutoff_includes_cancellation_day(monkeypatch, day, debt):
     assert next(i.value for i in data.items if i.id == ItemId.PRIOR_MORTGAGE) == debt
 
 
-@pytest.mark.parametrize("violation,passed", [(True, False), (False, True), (None, None)])
-def test_building_check_independent_from_registry(violation, passed):
+@pytest.mark.parametrize("building_status,violation,expected,passed", [
+    ("checked", True, "checked", False),
+    ("checked", False, "checked", True),
+    ("checked", None, "missing", None),
+    ("unreadable", None, "unreadable", None),
+])
+def test_building_check_independent_from_registry(building_status, violation, expected, passed):
     req = REQUEST.model_copy(update={"registry_s3_key": None})
     inputs = market_inputs(1)
     query = inputs["query"]
-    inputs["query"] = lambda *args: replace(query(*args), violation=violation)
+    inputs["query"] = lambda *args: replace(query(*args), building_status=building_status, violation=violation)
     # 제출 키가 사라졌으므로 호출자에게 남아 있던 등기 기록은 무시한다.
     result = check_document(req, {"status": "parsed", "title": {"page": 1}}, **inputs)
     rows = {i.id: i for i in result.items}
+    assert rows["illegal_building"].status == expected
     assert rows["illegal_building"].passed is passed
     assert rows["prior_mortgage"].status == "missing"
 

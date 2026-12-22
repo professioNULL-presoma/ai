@@ -43,7 +43,9 @@ def test_check_reads_each_source_once_and_shows_only_registered_amount(client, m
     lookup.assert_called_once()
     assert lookup.call_args.args[1] == REQ.contract_date - timedelta(days=1)
     download.assert_called_once_with(REQ.registry_s3_key)
-    assert items["illegal_building"].status == "unreadable" and "원본" in items["illegal_building"].evidence
+    building = items["illegal_building"]
+    assert building.status == "missing" and building.passed is None
+    assert "정부24" in building.evidence and "원본" in building.evidence
     assert items["title_restriction"].passed is False
     assert items["jeonse_ratio"].value == pytest.approx(8/15) and items["jeonse_ratio"].passed is None
     assert items["guarantee_insurance"].threshold is None
