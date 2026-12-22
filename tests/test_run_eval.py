@@ -135,3 +135,16 @@ def test_registry_pdf_missing_file_is_missing(tmp_path):
     assert cases[0].engine_grade == "확인 필요"
     assert cases[0].result == "근거 부족"
     assert summary["metrics"]["auto_item_missing_rate"] > 0.5
+
+
+def test_recall_target_uses_evidence():
+    # 전부 근거 부족이면 재현율은 100%여도 목표는 미달로 나와야 한다.
+    keys = ["grade_agreement", "damage_recall", "damage_recall_with_evidence", "normal_false_alarm",
+            "normal_false_alarm_with_evidence", "item_agreement", "auto_item_missing_rate"]
+    m = {k: None for k in keys} | {"cases": 2, "damage_recall": 1.0, "damage_recall_with_evidence": 0.0,
+                                   "grade_wrong": 0, "grade_insufficient": 0, "item_wrong": 0,
+                                   "item_missing_vs_answer": 0}
+    text = run_eval.report({"answers": "a.csv", "split": "개발", "engine_version": "t", "metrics": m}, [], None)
+    recall, evidence = [line for line in text.splitlines() if "재현율" in line or "└" in line][:2]
+    assert "목표" not in recall
+    assert "목표 90.0% 미달" in evidence

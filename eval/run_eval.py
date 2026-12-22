@@ -46,7 +46,8 @@ from engine.scoring import SCORED_IDS  # noqa: E402
 FIXTURES = ROOT / "tests" / "fixtures"
 AUTO_IDS = sorted(SCORED_IDS - USER_CHECK_IDS)  # 엔진이 자료로 확인하는 7개
 FLAGGED = {Grade.CAUTION, Grade.NEEDS_CHECK}
-TARGETS = {"grade_agreement": 0.80, "damage_recall": 0.90}
+# 재현율 목표는 근거 부족(확인 범위가 좁아 확인 필요)을 뺀 값으로 본다. 전부 근거 부족이면 그냥 재현율은 100%가 되기 때문이다.
+TARGETS = {"grade_agreement": 0.80, "damage_recall_with_evidence": 0.90}
 CASE_FIELDS = ["case_id", "label", "split", "answer_grade", "engine_grade", "result",
                "checked", "passed", "missing", "wrong_items", "missing_items", "cause"]
 
