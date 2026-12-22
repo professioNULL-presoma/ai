@@ -56,6 +56,15 @@ frontend (모바일 웹) ──▶ backend (Spring Boot) ──내부 HTTP──
 
 ### 4. 법령·판례 근거
 - 항목 id → 법령 조문·판례를 국가법령정보 Open API로 불러와 연결
+- 공식 출처에서 확인한 자료만 `legal/corpus.json`에 담는다 (#9). 확인 못 한 자료·시행 전 조문은 연결하지 않는다
+
+```bash
+python scripts/build_legal_corpus.py            # .env의 LAW_OC로 API 호출, 응답은 legal/.cache에 저장 (커밋 안 함)
+python scripts/build_legal_corpus.py --offline  # API 중단 시 캐시로 재현. 캐시도 없으면 log.missing에 남김
+```
+
+- 수집 목록은 `legal/sources.py`. 판례는 대법원 민사 판례 중 참조조문이 주택임대차보호법·민법 임대차(제618~654조)·공인중개사법인 것만 넣고, 판결 전문(당사자·대리인 이름)은 담지 않는다
+- `corpus.json`의 `log`에 API 호출 수, 캐시 사용 수, 오류, 확인 못 한 자료가 남는다
 
 ## 일정
 
