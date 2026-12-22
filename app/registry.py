@@ -166,6 +166,8 @@ def _entries(lines, section):
             # 증액 내역 등의 별도 금액은 합산하지 않는다. 중복 표기는 미확인으로 둔다.
             value = DEPOSIT.search(body) if body.count("보증금") == 1 else None
             records[rank]["deposit"] = int(value[1].replace(",", "")) if value else None
+        if name in {"근저당권설정", "근저당권변경"} and "공동담보" in body:
+            records[rank]["joint_collateral"] = True
         if debtor_only:
             records[rank]["debtor_only"] = True
         # 같은 순위의 이전일과 신탁 표시를 모두 보존한다.
@@ -338,6 +340,8 @@ def _grid_entries(rows, section):
                 if not targets or records.get(targets[0], {}).get("purpose") != "근저당권설정":
                     raise ValueError("변경 대상 불명")
             if purpose in {"근저당권설정", "근저당권변경"}:
+                if "공동담보" in details:
+                    flags["joint_collateral"] = True
                 value = AMOUNT.search(details)
                 if value and details.count("채권최고액") == 1:
                     amount = int(value[1].replace(",", ""))

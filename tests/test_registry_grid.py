@@ -78,6 +78,43 @@ class GridTests(TestCase):
         self.assertFalse(active[1]["trust"])
         self.assertEqual(active[1]["purpose"], "소유권이전")
 
+    def test_provisional_restriction_only_while_active(self):
+        claim = ["2", "소유권이전청구권가등기", DAY, "", ""]
+        for ending in (["3", "2번가등기말소", "2022년1월1일", "", ""],
+                       ["", "소유권이전", "2022년1월1일", "", ""]):
+            doc = parse(EMPTY, gap=[claim, ending])
+            for year, passed in [(2020, False), (2021, False), (2022, True)]:
+                req = engine.CheckRequest(address="검수", contract_date=date(year, 1, 1),
+                                          deposit=1, monthly_rent=0)
+                item = engine.evaluate(req, doc)[0][1]
+                self.assertEqual(item.status, "checked")
+                self.assertIs(item.passed, passed)
+                self.assertEqual("소유권이전청구권가등기" in item.evidence, not passed)
+
+    def test_unclear_restrictions_still_need_review(self):
+        for purpose in ("금지사항등기", "파산선고"):
+            item = check(parse(EMPTY, gap=[["2", purpose, DAY, "", ""]]))[0][1]
+            self.assertEqual(item.status, "unreadable")
+            self.assertIsNone(item.passed)
+
+    def test_joint_collateral_evidence_per_loan(self):
+        joint = [*LOAN[:4], "채권최고액 금3,480,000,000원 공동담보목록 가상번호"]
+        other = ["2", *LOAN[1:]]
+        items, facts = check(parse(joint, other))
+        self.assertEqual(facts.senior_debt_total, 3480100000)
+        first, second = items[0].evidence.split(" / ")
+        self.assertIn("공동담보", first)
+        self.assertNotIn("가상번호", first)
+        self.assertNotIn("공동담보", second)
+        changed = ["1-1", "1번근저당권변경", "2021년1월1일", "", "채권최고액 금80,000원"]
+        items, facts = check(parse(joint, changed))
+        self.assertIn("공동담보", items[0].evidence)
+        self.assertEqual(facts.senior_debt_total, 80000)
+        cancelled = ["2", "1번근저당권설정등기말소", "2022년1월1일", "", ""]
+        items, facts = check(parse(joint, changed, cancelled))
+        self.assertNotIn("공동담보", items[0].evidence)
+        self.assertEqual(facts.senior_debt_total, 0)
+
     def test_provisional_date(self):
         gap = [["2", "소유권이전청구권가등기", DAY, "", ""],
                ["", "소유권이전", "2022년1월1일", "", ""]]

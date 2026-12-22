@@ -13,8 +13,8 @@ ITEM_IDS = (
 )
 MORTGAGE, RESTRICTION, TRANSFER, BUILDING = ITEM_IDS
 SOURCE = "등기사항전부증명서"
-REVIEW_GAP = {"소유권이전청구권가등기", "소유권이전담보가등기", "금지사항등기", "임의경매신청", "파산선고"}
-RESTRICTIONS = {"지분압류", "신탁", "압류", "가압류", "가처분", "경매개시결정", "강제경매개시결정", "임의경매개시결정"}
+REVIEW_GAP = {"소유권이전담보가등기", "금지사항등기", "임의경매신청", "파산선고"}
+RESTRICTIONS = {"소유권이전청구권가등기", "지분압류", "신탁", "압류", "가압류", "가처분", "경매개시결정", "강제경매개시결정", "임의경매개시결정"}
 
 
 @dataclass(frozen=True)
@@ -22,19 +22,26 @@ class BuildingFacts:
     """건축HUB에서 같은 물건임을 확인한 후 전달하는 정규화 값."""
     violation: bool | None
     residential: bool | None
+    officetel: bool = False
+    unreadable: bool = False
 
 
 def _building(data):
     args = dict(id=BUILDING, source="건축물대장")
-    if data is None:
-        return ItemResult(**args, status=ItemStatus.MISSING)
-    if type(data.violation) is not bool or type(data.residential) is not bool:
-        return ItemResult(**args, status=ItemStatus.UNREADABLE)
+    use = ""
+    if data is not None:
+        if data.officetel:
+            use = "업무시설(오피스텔)"
+        elif type(data.residential) is bool:
+            use = "주택" if data.residential else "주택 외"
+    if data is None or type(data.violation) is not bool or data.unreadable:
+        invalid = data is not None and (data.unreadable or data.violation is not None)
+        hint = "확인 필요. 정부24에서 최신 건축물대장 원본의 위반건축물 표시와 변동사항을 확인해 주세요."
+        return ItemResult(**args, status=ItemStatus.UNREADABLE if invalid else ItemStatus.MISSING,
+                          evidence=(f"용도 {use}. " if use else "") + hint)
     label = "있음" if data.violation else "없음"
-    use = "주택" if data.residential else "주택 외"
-    return ItemResult(**args, status=ItemStatus.CHECKED,
-                      passed=not data.violation and data.residential,
-                      evidence=f"위반건축물 표시 {label}, 용도 {use}")
+    return ItemResult(**args, status=ItemStatus.CHECKED, passed=not data.violation,
+                      evidence=f"위반건축물 표시 {label}, 용도 {use or '미확인'}")
 
 
 def _active(rows, cutoff):
@@ -75,8 +82,11 @@ def _checked(key, passed, evidence, **values):
 
 def _mortgages(rows):
     loans = {}
+    joint = set()
     for row in rows:
         name = row["purpose"]
+        if row.get("joint_collateral"):
+            joint.update(row["targets"] if name == "근저당권변경" else [row["rank"]])
         if name == "건물 한정 부기" or (name == "근저당권변경" and row.get("debtor_only") and row["amount"] is None):
             continue
         if name in {"근저당권설정", "근저당권변경"} and not row["amount"]:
@@ -94,7 +104,8 @@ def _mortgages(rows):
     notes = []
     for first, latest in loans.values():
         link = "" if first is latest else f' → {_ref(latest)}'
-        notes.append(f'{_ref(first)}{link}, 채권최고액 {latest["amount"]:,}원')
+        marker = ", 공동담보 표시(호실별 배분 전)" if first["rank"] in joint else ""
+        notes.append(f'{_ref(first)}{link}, 채권최고액 {latest["amount"]:,}원{marker}')
     evidence = "을구 " + (" / ".join(notes) or "계약일 기준 남아 있는 근저당권 설정 기록 없음")
     return _checked(MORTGAGE, not loans, evidence, value=total), total, dates
 
