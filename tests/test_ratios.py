@@ -12,7 +12,7 @@ HUG = HugInputs(
 )
 
 
-def run(deposit=100_000_000, rent=0, debt=0, dates=None, **options):
+def run(deposit=100_000_000, rent=0, debt=0, dates=None, other=None, registered=None, **options):
     req = CheckRequest(address="가상구 테스트로", contract_date="2026-12-20",
                        deposit=deposit, monthly_rent=rent)
     defaults = dict(sale_price=150_000_000, sale_source="가상 실거래", public_price=100_000_000,
@@ -20,6 +20,11 @@ def run(deposit=100_000_000, rent=0, debt=0, dates=None, **options):
     if dates is None:
         dates = ["2024-01-01"] if debt else []
     facts = RegistryFacts(senior_debt_total=debt, mortgage_dates=dates)
+    # 새 입력이 없는 공통 규격에서도 동일한 가상 금액으로 경계를 확인한다.
+    if other is not None:
+        req = req.model_copy(update={"other_deposits": other})
+    if registered is not None:
+        facts = facts.model_copy(update={"tenant_deposit_total": registered})
     return calculate(req, facts, **(defaults | options))
 
 
@@ -89,6 +94,32 @@ def test_no_registered_reference_from_unknown_or_stale_values(changes):
                              | changes))
     assert "등기 기준" not in senior.evidence
     assert limit.passed is senior.passed is senior.threshold is senior.value is None
+
+
+@pytest.mark.parametrize("other, registered, pct", [
+    (0, 0, "110.00%"), (20_000_000, None, "130.00%"),
+    (20_000_000, 20_000_000, "130.00%"), (30_000_000, 20_000_000, "140.00%"),
+])
+def test_user_total_is_never_added_to_registered_leases_or_scored(other, registered, pct):
+    _, limit, senior = run(debt=10_000_000, other=other, registered=registered, prior_deposits=None)
+    assert f"사용자 확인 기준 참고 비율 {pct}" in senior.evidence
+    assert ("등기액 미확인" if registered is None else "별도 가산 없음") in senior.evidence
+    assert limit.passed is limit.threshold is senior.passed is senior.threshold is senior.value is None
+
+
+@pytest.mark.parametrize("other", [0, 9_999_999, -1, False, "10000000"])
+def test_conflicting_or_malformed_user_total_never_confirms_a_comparison(other):
+    sale, limit, senior = run(registered=10_000_000, prior_deposits=0, other=other)
+    assert sale.passed is True
+    assert "사용자가 입력한" in senior.evidence
+    assert senior.passed is senior.value is limit.passed is limit.threshold is None
+
+
+def test_verified_priority_is_not_all_other_deposits():
+    _, limit, senior = run(registered=10_000_000, other=30_000_000, prior_deposits=20_000_000)
+    assert senior.value == 1.2 and limit.threshold == 106_000_000
+    _, limit, senior = run(other=10_000_000, prior_deposits=20_000_000)
+    assert "불일치" in senior.evidence and senior.value is limit.threshold is None
 
 
 def test_passes_price_only_but_exceeds_remaining_limit():

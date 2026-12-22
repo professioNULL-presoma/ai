@@ -52,6 +52,23 @@ def _available(amount: int | None, status: str | None) -> bool:
     return type(amount) is int and 0 <= amount <= float_info.max and status in (None, ItemStatus.CHECKED)
 
 
+def _deposit_issue(other: int | None, registered: int | None, prior: int | None) -> str | None:
+    """다른 임차인 전체 합계에는 등기액과 선순위 금액이 겹칠 수 있다."""
+    if other is None:
+        return None
+    if not _available(other, None):
+        return "사용자가 입력한 다른 임차인 보증금 합계 확인 필요"
+    for amount, label in ((registered, "등기된 주택임차권"), (prior, "확인된 선순위")):
+        if amount is not None and (not _available(amount, None) or other < amount):
+            return f"사용자가 입력한 다른 임차인 보증금 합계와 {label} 보증금이 불일치해 재확인 필요"
+    return None
+
+
+def _other_note(other: int, registered: int | None) -> str:
+    note = "등기액 미확인" if registered is None else f"등기액 {registered:,}원 별도 가산 없음"
+    return f"사용자 확인 다른 임차인 보증금 합계 {other:,}원({note})"
+
+
 def _compare(item_id: ItemId, numerator: int, denominator: int, limit: Decimal | None,
              source: str, evidence: str) -> ItemResult:
     ratio = Fraction(numerator, denominator)
@@ -194,16 +211,30 @@ def calculate(
     if not _available(debt, debt_status):
         debt = None
     prior = prior_deposits if _available(prior_deposits, None) else None
-    # 등기된 임차권의 금액만으로는 순위와 미등기 임차인의 보증금을 알 수 없다.
-    # 별도로 확인한 선순위 합계(0원 포함)가 있으면 등기액을 다시 더하지 않는다.
-    if (prior_deposits is None and _available(registered_deposits, debt_status)
-            and debt is not None and has_public):
-        total = debt + registered_deposits + req.deposit
+    # #37 이전 요청도 받는다. 사용자 합계나 등기액만으로는 선순위를 확정할 수 없다.
+    other = getattr(req, "other_deposits", None)
+    if registered_deposits is None:
+        registered_deposits = getattr(facts, "tenant_deposit_total", None)
+    issue = _deposit_issue(other, registered_deposits, prior_deposits) if debt is not None else None
+    if issue:
+        return [
+            sale_item, _pending(ItemId.GUARANTEE_INSURANCE, _HUG, issue, debt_status),
+            _pending(senior, public_basis, issue, public_status, debt_status),
+        ]
+    reference = other if other is not None else registered_deposits
+    if prior_deposits is None and _available(reference, debt_status) and debt is not None and has_public:
+        total = debt + reference + req.deposit
         pct = round(Fraction(total * 10_000, public_price))
+        if other is not None:
+            note = _other_note(other, registered_deposits)
+            basis, source = "사용자 확인", "다른 임차인 보증금 사용자 확인"
+        else:
+            note = f"주택임차권 보증금 {registered_deposits:,}원"
+            basis, source = "등기", "등기부 을구 주택임차권"
         senior_item = _pending(
-            senior, f"{public_basis} · 등기부 을구 주택임차권",
-            f"채권최고액 {debt:,}원, 주택임차권 보증금 {registered_deposits:,}원, 내 보증금 {req.deposit:,}원. "
-            f"{public_label} {public_price:,}원 대비 등기 기준 참고 비율 {pct // 100}.{pct % 100:02d}% "
+            senior, f"{public_basis} · {source}",
+            f"채권최고액 {debt:,}원, {note}, 내 보증금 {req.deposit:,}원. "
+            f"{public_label} {public_price:,}원 대비 {basis} 기준 참고 비율 {pct // 100}.{pct % 100:02d}% "
             "(점수 제외). 임차권의 순위와 미등기 임차인의 보증금 확인 필요",
         )
     elif debt is None or prior is None or not has_public:

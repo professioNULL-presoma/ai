@@ -12,8 +12,10 @@ from engine.market.ratios import (
     _REGISTRY,
     _available,
     _compare,
+    _deposit_issue,
     _empty_search,
     _guarantee,
+    _other_note,
     _pending,
     _reference_ratio,
     HugInputs,
@@ -90,21 +92,28 @@ def calculate_whole_house(
     unit_note = "건물 전체 가격으로는 호별 전세가율 산정 불가"
 
     debt = confirmed_debt(facts, as_of=req.contract_date)
+    other = getattr(req, "other_deposits", None)
+    registered = getattr(facts, "tenant_deposit_total", None)
+    prior = evidence.prior_deposits if evidence else None
     reason = None
     if not req.deposit or not _available(req.deposit, None):
         reason = "보증금 0원 또는 금액 범위 확인 필요"
-    elif not building_id or not evidence or building_id != evidence.building_id:
+    elif not (building_id or "").strip() or (evidence and building_id != evidence.building_id):
         reason = "대장·등기·임대차 자료가 동일한 건물과 부속토지를 가리키는지 확인 필요"
-    elif evidence.as_of != req.contract_date or (
+    elif (evidence and evidence.as_of != req.contract_date) or (
         facts.last_transfer_date and facts.last_transfer_date > req.contract_date
     ):
         reason = "계약일 기준 소유권과 임대차 내역 재확인 필요"
-    elif not evidence.owner_confirmed or req.user_checks.get("contract_party") is False:
+    elif (evidence and not evidence.owner_confirmed) or req.user_checks.get("contract_party") is False:
         reason = "건물·대지의 임대인 소유 여부와 계약 상대방 확인 필요"
     elif not _available(debt, debt_status):
         reason = "계약일 기준 건물 전체 채권최고액과 접수일 확인 필요"
-    elif not _available(evidence.prior_deposits, None):
+    elif prior is None and other is None:
         reason = "다른 임차인의 선순위 보증금 합계 확인 필요"
+    elif prior is not None and not _available(prior, None):
+        reason = "다른 임차인의 선순위 보증금 범위 확인 필요"
+    else:
+        reason = _deposit_issue(other, registered, prior)
     if reason:
         return [
             _pending(jeonse, sale_basis, f"{unit_note}. {reason}", sale_status, debt_status),
@@ -112,10 +121,18 @@ def calculate_whole_house(
             _pending(senior, public_basis, reason, public_status, debt_status),
         ]
 
-    prior = evidence.prior_deposits
-    total = debt + prior + req.deposit
-    amounts = (f"채권최고액 {debt:,}원, 다른 임차인 선순위 보증금 {prior:,}원, "
-               f"내 보증금 {req.deposit:,}원, 건물 전체 합산 {total:,}원")
+    # 별도 증빙이 없으면 전체 보증금 입력으로 건물 단위 참고액만 보여 준다.
+    if prior is None:
+        total = debt + other + req.deposit
+        note = _other_note(other, registered)
+        unit_note += ". 건물·대지의 소유와 보증금 순위 확인 필요 (점수 제외)"
+        sale_basis += " · 다른 임차인 보증금 사용자 확인"
+        public_basis += " · 다른 임차인 보증금 사용자 확인"
+    else:
+        total = debt + prior + req.deposit
+        note = f"다른 임차인 선순위 보증금 {prior:,}원"
+    amounts = (f"채권최고액 {debt:,}원, {note}, 내 보증금 {req.deposit:,}원, "
+               f"건물 전체 합산 {total:,}원")
     has_public = _available(public_price, public_status) and bool(public_price) and bool(public_source)
     if sale_price and sale_source and _available(sale_price, sale_status):
         # 비교 거래는 참고 금액이다. 응답의 전세가율 값과 기준에는 절대 넣지 않는다.
@@ -130,6 +147,15 @@ def calculate_whole_house(
         )
     else:
         sale_item = _pending(jeonse, sale_basis, unit_note, sale_status)
+    if prior is None:
+        if has_public:
+            pct = round(Fraction(total * 10_000, public_price))
+            amounts += f". 개별주택가격 {public_price:,}원 대비 건물 전체 참고 비율 {pct // 100}.{pct % 100:02d}%"
+        reason = "건물·대지의 소유와 다른 임차인 보증금의 선순위 여부 확인 필요"
+        return [
+            sale_item, _pending(ItemId.GUARANTEE_INSURANCE, _HUG, reason),
+            _pending(senior, public_basis, f"{amounts} (점수 제외). {reason}", public_status),
+        ]
     if has_public:
         senior_item = _compare(senior, total, public_price, policy.senior_limit,
                                public_basis, f"{amounts}. 개별주택가격 {public_price:,}원")

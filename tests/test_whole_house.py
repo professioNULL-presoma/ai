@@ -18,7 +18,7 @@ BASE = dict(building_id="가상동A", as_of=DAY, prior_deposits=20_000_000, owne
 
 
 def run(*, updates=None, debt=50_000_000, dates=None, transfer=None, day=DAY,
-        deposit=10_000_000, monthly=0, checks=None, **options):
+        deposit=10_000_000, monthly=0, checks=None, other=None, registered=None, **options):
     req = CheckRequest(address="가상구 예시길 1 301호", contract_date=day, deposit=deposit,
                        monthly_rent=monthly, user_checks=checks or {})
     if dates is None:
@@ -28,6 +28,10 @@ def run(*, updates=None, debt=50_000_000, dates=None, transfer=None, day=DAY,
                     public_price=80_000_000, public_source="가상 개별주택가격",
                     sale_price=200_000_000, sale_source="가상 건물 매매", hug=HUG,
                     policy=RatioPolicy(jeonse_limit="0.5", senior_limit="1"))
+    if other is not None:
+        req = req.model_copy(update={"other_deposits": other})
+    if registered is not None:
+        facts = facts.model_copy(update={"tenant_deposit_total": registered})
     return calculate_whole_house(req, facts, **(defaults | options))
 
 
@@ -60,6 +64,37 @@ def test_missing_mismatched_or_stale_material_never_generates_a_ratio(options):
     for item in run(**options):
         assert item.status == "missing" and item.value is item.threshold is item.passed is None
         assert item.source and item.evidence and "%" not in item.evidence
+
+
+@pytest.mark.parametrize("other, registered, sale_pct, public_pct", [
+    (0, 0, "30.00%", "75.00%"),
+    (20_000_000, 10_000_000, "40.00%", "100.00%"),
+    (20_000_000, None, "40.00%", "100.00%"),
+])
+def test_user_total_alone_only_shows_whole_building_reference(other, registered, sale_pct, public_pct):
+    sale, limit, senior = run(evidence=None, other=other, registered=registered)
+    assert "호별 전세가율 산정 불가" in sale.evidence and sale_pct in sale.evidence
+    assert f"건물 전체 참고 비율 {public_pct}" in senior.evidence and "점수 제외" in senior.evidence
+    assert "선순위" in limit.evidence
+    for item in (sale, limit, senior):
+        assert item.status == "missing" and item.value is item.passed is item.threshold is None
+
+
+@pytest.mark.parametrize("changes", [
+    {"building_id": None}, {"transfer": "2026-12-21"}, {"checks": {"contract_party": False}},
+    {"debt_status": "unreadable"}, {"debt": None}, {"dates": ["2026-12-21"]},
+    {"registered": 20_000_001}, {"other": 0, "registered": 1},
+])
+def test_other_deposits_never_resolve_uncertain_building_debt_or_amounts(changes):
+    options = dict(evidence=None, other=20_000_000)
+    for item in run(**(options | changes)):
+        assert "%" not in item.evidence and item.value is item.passed is None
+
+
+def test_whole_user_total_does_not_override_proof_of_priority_or_hug_deductions():
+    sale, limit, senior = run(other=30_000_000, registered=20_000_000)
+    assert "40.00%" in sale.evidence and limit.threshold == 10_000_000 and senior.value == 1
+    assert all("불일치" in item.evidence for item in run(other=19_999_999))
 
 
 def test_unreadable_registry_overrides_cached_values():
