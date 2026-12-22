@@ -5,6 +5,7 @@
 
     python eval/run_legal_eval.py              # 20문장
     python eval/run_legal_eval.py --limit 3    # 앞 3문장만
+    python eval/run_legal_eval.py --rescore eval/runs/legal-<시각>   # LLM 없이 지난 실행을 지금 정답셋으로 다시 채점
 
 지표
 - 연결률: 근거가 필요한 문장(need_ref=Y) 중 허용 조문이 하나 이상 붙은 비율
@@ -71,7 +72,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--answers", type=Path, default=ANSWERS)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--no-record", action="store_true")
+    ap.add_argument("--rescore", type=Path, help="지난 실행 폴더의 cases.json을 지금 정답셋으로 다시 채점")
     args = ap.parse_args(argv)
+
+    if args.rescore:
+        answers = {a["case_id"]: a for a in csv.DictReader(args.answers.open(encoding="utf-8"))}
+        rows = json.loads((args.rescore / "cases.json").read_text(encoding="utf-8"))
+        for r in rows:
+            r["acceptable"] = [x for x in answers[r["case_id"]]["acceptable"].split(";") if x]
+        print(json.dumps({"rescore": str(args.rescore), "cases": len(rows), **score(rows)}, ensure_ascii=False, indent=1))
+        return 0
 
     from fastapi.testclient import TestClient
 
