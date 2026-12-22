@@ -27,7 +27,9 @@ class RegistryChecks(unittest.TestCase):
                 expected = json.loads((path / "registry_items.json").read_text())
                 self.assertEqual([(i.id, i.status, i.passed) for i in items],
                                  [(i["id"], i["status"], i["passed"]) for i in expected])
-                self.assertEqual(facts.model_dump(mode="json"), json.loads((path / "registry_facts.json").read_text()))
+                expected_facts = json.loads((path / "registry_facts.json").read_text())
+                expected_facts["tenant_deposit_total"] = None if case == "05_no_registry" else 0
+                self.assertEqual(facts.model_dump(mode="json"), expected_facts)
 
     def test_contract_snapshot(self):
         eul = LOAN + "\n1-1 1번근저당권변경 2025년1월1일 채권최고액 금80,000,000원\n2 1번근저당권설정등기말소 2026년12월20일"
@@ -127,3 +129,81 @@ class RegistryChecks(unittest.TestCase):
             items, _ = registry.run(self.req)
         self.assertFalse(items[2].passed)
         self.assertIn("1쪽 3번", items[2].evidence)
+
+    def test_private_rental_and_building_note(self):
+        for year in ("2025", "열람20용25"):
+            with self.subTest(year=year):
+                doc = parse_pages([BASE + "2-2 민간임대주택등기 2024년1월1일\n"
+                                   "【을구】\n5 주택임차권 2025년1월1일\n"
+                                   f"5-1 5번 등기는 건물만에 관한 것임 {year}년2월3일 부기"])
+                self.assertEqual(doc["gap"][-1]["purpose"], "민간임대주택등기")
+                note = doc["eul"][-1]
+                self.assertEqual(note["targets"], ["5"])
+                self.assertEqual(note["registration_date"], "2025-02-03")
+                items, facts = registry.evaluate(self.req, doc, recent_days=90)
+                self.assertTrue(items[0].passed)
+                self.assertEqual(facts.senior_debt_total, 0)
+                self.assertIsNone(facts.tenant_deposit_total)
+                self.assertFalse(items[1].passed)
+                self.assertIn("보증금 미확인", items[1].evidence)
+                self.assertEqual([i.status for i in items[1:3]], ["checked", "checked"])
+
+    def test_debtor_only_keeps_latest_amount(self):
+        eul = (LOAN + "\n1-1 1번근저당권변경 2024년5월1일 채권최고액 금80,000,000원"
+               "\n1-2 1번근저당권변경 2025년1월1일 채무자 가상인\n제123호 계약인수")
+        items, facts = self.check(eul=eul)
+        self.assertEqual(facts.senior_debt_total, 80000000)
+        self.assertFalse(items[0].passed)
+
+    def test_invalid_debtor_changes_are_not_ignored(self):
+        for detail in ("채무자", "계약인수", "계약인수 채무자 채권최고액 금***원", "변경계약"):
+            with self.subTest(detail=detail), self.assertRaises(ValueError):
+                self.check(eul=LOAN + "\n1-1 1번근저당권변경 2025년1월1일 " + detail)
+
+    def test_split_cancellation_after_two_dates(self):
+        _, facts = self.check(eul=LOAN + "\n3 1번근저당권설정등 2025년1월2일 2025년1월1일\n기말소 제123호 해지")
+        self.assertEqual(facts.senior_debt_total, 0)
+
+    def test_unmatched_or_invalid_note_fails(self):
+        for note in ("2번등기는건물만에관한것임 2025년1월1일 부기",
+                     "1번등기는건물만에관한것임 열람20용25년2월30일 부기",
+                     "1번등기는건물만에관한것임 2025년1월1일 부기말소"):
+            with self.subTest(note=note), self.assertRaises(ValueError):
+                self.check(eul=LOAN + "\n1-1 " + note)
+
+    def test_lease_and_mortgage_are_separate(self):
+        eul = LOAN + "\n5 주택임차권 2025년3월2일 2025년2월1일 임차보증금 금70,000,000원 증액 금500,000원"
+        items, facts = self.check(gap="3 가압류 2024년5월1일", eul=eul, recent_days=90)
+        self.assertEqual(len(items), 4)
+        self.assertEqual(facts.senior_debt_total, 120000000)
+        self.assertEqual(facts.mortgage_dates, [date(2024, 3, 2)])
+        self.assertEqual(facts.tenant_deposit_total, 70000000)
+        self.assertEqual(items[0].value, 120000000)
+        self.assertEqual(items[1].status, "checked")
+        self.assertFalse(items[1].passed)
+        for part in ("갑구", "가압류", "을구", "5번 주택임차권", "2025-03-02 접수", "보증금 70,000,000원"):
+            self.assertIn(part, items[1].evidence)
+
+    def test_multiple_leases_at_contract_date(self):
+        eul = ("1 주택임차권 2024년3월1일 보증금 10000000원\n"
+               "2 주택임차권 2024년4월1일 임대차보증금 금20,000,000원\n"
+               "3 1번주택임차권등기말소 2024년5월1일\n"
+               "4 2번주택임차권등기말소 2024년6월1일")
+        for month, expected in [(2, 0), (3, 10000000), (4, 30000000), (5, 20000000), (6, 0)]:
+            with self.subTest(month=month):
+                self.req.contract_date = date(2024, month, 1)
+                items, facts = self.check(eul=eul)
+                self.assertTrue(items[0].passed)
+                self.assertEqual(facts.tenant_deposit_total, expected)
+                self.assertEqual(items[1].passed, expected == 0)
+                self.assertEqual("1번 주택임차권" in items[1].evidence, month in (3, 4))
+
+    def test_incomplete_deposit_is_not_a_partial_sum(self):
+        for text in ("보증금 금12,34원", "보증금 ***원", "보증금 100원 보증금 200원"):
+            with self.subTest(text=text):
+                items, facts = self.check(eul=LOAN + "\n2 주택임차권 2024년6월1일 보증금 100원"
+                                          + "\n3 주택임차권 2024년7월1일 " + text)
+                self.assertIsNone(facts.tenant_deposit_total)
+                self.assertEqual(facts.senior_debt_total, 120000000)
+                self.assertFalse(items[1].passed)
+                self.assertIn("보증금 미확인", items[1].evidence)

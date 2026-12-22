@@ -103,6 +103,9 @@ class RegistryFacts(BaseModel):
     senior_debt_total: int | None = Field(
         default=None, ge=0, description="말소되지 않은 근저당 채권최고액 합계(원). 등기부가 없거나 못 읽으면 null"
     )
+    tenant_deposit_total: int | None = Field(
+        default=None, ge=0, description="계약일 기준 유효한 주택임차권 보증금 합계(원). 없으면 0, 미확인이면 null"
+    )
     mortgage_dates: list[date] = Field(default_factory=list, description="말소되지 않은 근저당 접수일")
     last_transfer_date: date | None = Field(default=None, description="마지막 소유권 이전 접수일")
 
