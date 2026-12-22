@@ -19,7 +19,7 @@ TITLE = dict(LOT, regstrGbCd="1", regstrKindCd="2", mainAtchGbCd="0", mgmBldrgst
              etcPurps="단독주택(다가구주택)", fmlyCnt="3", useAprDay="20200101", totArea="211.55", platArea="140")
 
 
-def sample(*titles, address=HOME, units=(), price=price_xml(ROW), fail=False):
+def sample(*titles, address=HOME, units=(), price=price_xml(ROW), fail=False, max_months=12):
     def fetch(url, params):
         if url.endswith("getBrExposPubuseAreaInfo"):
             assert address.ho
@@ -37,7 +37,7 @@ def sample(*titles, address=HOME, units=(), price=price_xml(ROW), fail=False):
         assert params["pnu"] == ROW["pnu"] and "serviceKey" not in params
         return price
 
-    return lookup(address, DAY, fetch=fetch, individual_fetch=individual)
+    return lookup(address, DAY, fetch=fetch, individual_fetch=individual, max_months=max_months)
 
 
 @pytest.mark.parametrize("ho", [None, "301"])
@@ -95,6 +95,13 @@ def test_unit_to_indexed_officetel_price(monkeypatch, tmp_path, level, expected)
     snapshot = lookup(address, DAY, fetch=fetch)
     assert snapshot.whole_house is None and snapshot.public_price == expected
     assert "국세청" in snapshot.public_source and snapshot.market_status == "missing"
+
+
+def test_single_setting_controls_the_entire_building_and_unit_windows(monkeypatch):
+    monkeypatch.setenv("MARKET_MAX_MONTHS", "24")
+    assert sample(TITLE, max_months=None).whole_house.sales.months == 24
+    assert sample(TITLE, max_months=12).whole_house.sales.months == 12
+    assert sample(TITLE, max_months=24, fail=True).whole_house.sales.months == 0
 
 
 def test_previous_building_price_rejected_even_on_same_lot():

@@ -233,7 +233,7 @@ def test_officetel_uses_first_complete_window_only(month, expected):
         if month == "202510" and ym == "202508":
             return xml(dict(item, dealAmount="11,000"))
         return xml(dict(item, cdealType="O"), dict(item, excluUseAr="53.90"), dict(item, offiNm="다른빌"))
-    result = lookup(ADDRESS, DAY, fetch=fetch)
+    result = lookup(ADDRESS, DAY, fetch=fetch, max_months=12)
     assert len(set(calls)) == len(calls) == expected
     assert f"({expected}개월" in result.market_source
     assert result.market_price == (None if not month else 120_000_000 if month == "202510" else 130_000_000)

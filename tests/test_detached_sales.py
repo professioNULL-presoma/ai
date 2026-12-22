@@ -17,14 +17,14 @@ SALE = dict(sggCd="99999", umdNm="가상동", houseType="다가구", jibun="7**"
             dealDay="14", dealAmount="52,000", cdealType=" ", cdealDay=" ", dealingGbn="중개거래")
 
 
-def compare(*rows, address=ADDRESS, **house):
+def compare(*rows, address=ADDRESS, max_months=12, **house):
     def fetch(url, params):
         assert url == "https://apis.data.go.kr/1613000/RTMSDataSvcSHTrade/getRTMSDataSvcSHTrade"
         assert params["LAWD_CD"] == "99999" and params["numOfRows"] == "1000"
         assert set(params) == {"LAWD_CD", "DEAL_YMD", "pageNo", "numOfRows"}
         return xml(*rows) if params["DEAL_YMD"] == "202601" else xml()
 
-    return lookup(address, DAY, **{**HOUSE, **house}, fetch=fetch)
+    return lookup(address, DAY, **{**HOUSE, **house}, fetch=fetch, max_months=max_months)
 
 
 def test_whole_building_comparables_at_both_inclusive_limits():
@@ -78,7 +78,7 @@ def test_first_complete_window_without_repeating_months(month, months):
             return xml(dict(SALE, dealYear=month[:4], dealMonth=month[4:]))
         return xml()
 
-    result = lookup(ADDRESS, DAY, **HOUSE, fetch=fetch)
+    result = lookup(ADDRESS, DAY, **HOUSE, fetch=fetch, max_months=12)
     assert len(calls) == len(set(calls)) == result.months == months
     assert calls[:3] == ["202601", "202512", "202511"]
     if month:
@@ -120,6 +120,30 @@ def test_later_sale_with_missing_amount_does_not_invalidate_earlier_comparable()
     later = dict(SALE, dealDay="19", dealAmount="")
     assert compare(later, SALE) == compare(SALE)
     assert compare(later) == DetachedSales(months=12)
+
+
+@pytest.mark.parametrize("mode", ["trade", "empty", "timeout"])
+def test_extra_year_requires_full_response_and_excludes_deals_after_cutoff(mode):
+    calls = []
+
+    def fetch(url, params):
+        month = params["DEAL_YMD"]
+        calls.append(month)
+        if month == "202601":
+            return xml(dict(SALE, dealDay="19", plottageAr=""), dict(SALE, dealDay="19"))
+        if month == "202402" and mode == "timeout":
+            raise TimeoutError
+        if month == "202412" and mode != "empty":
+            return xml(dict(SALE, dealYear="2024", dealMonth="12"))
+        return xml()
+
+    result = lookup(ADDRESS, DAY, **HOUSE, max_months=24, fetch=fetch)
+    assert len(calls) == len(set(calls)) == 24 and calls[-1] == "202402"
+    if mode == "trade":
+        assert result.months == 24 and result.latest_date == date(2024, 12, 14)
+        assert result.trade_count == 1 and result.price == 520_000_000 and "24개월" in result.source
+    else:
+        assert result == DetachedSales(months=24 if mode == "empty" else 0)
 
 
 def test_wrong_month_does_not_confirm_zero_transactions():

@@ -40,7 +40,7 @@ def compare(*, address=ADDRESSLESS, home=HOME, titles=xml(TITLE), sales=None, fa
             raise TimeoutError
         return sales.get(month, xml())
 
-    return lookup(address, DAY, fetch=fetch), calls
+    return lookup(address, DAY, fetch=fetch, max_months=12), calls
 
 
 def test_title_name_requires_exact_match_but_not_a_unit_pk():

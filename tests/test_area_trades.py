@@ -17,7 +17,7 @@ TYPES = {
 MONTHS = ["202601", *(f"2025{m:02}" for m in range(12, 1, -1))]
 
 
-def compare(sales, *, use="아파트", address=ADDRESS, fail=None):
+def compare(sales, *, use="아파트", address=ADDRESS, fail=None, max_months=12):
     calls = []
     service, name = TYPES[use]
 
@@ -40,7 +40,7 @@ def compare(sales, *, use="아파트", address=ADDRESS, fail=None):
             unit["houseType"] = use.removesuffix("주택")
         return xml(*(dict(unit, **fields) for fields in sales.get(month, [])))
 
-    return lookup(address, DAY, fetch=fetch), calls
+    return lookup(address, DAY, fetch=fetch, max_months=max_months), calls
 
 
 @pytest.mark.parametrize("use", TYPES)
@@ -50,11 +50,49 @@ def test_first_complete_window_with_nearby_trade_precedes_older_exact_area(use, 
     if window < 12:
         sales[MONTHS[window]] = [dict(dealAmount="20,000")]
     result, calls = compare(sales, use=use)
-    assert calls == MONTHS[:window]
+    assert calls == MONTHS[:window] and result.market_months == window
     assert result.market_status == "checked" and not result.market_no_match
     assert result.market_price == 100_000_000 and result.trade_count == 1
     assert result.market_date == date(int(month[:4]), int(month[4:]), 14)
     assert all(s in result.market_source for s in (use, f"{window}개월", "±10%", "㎡당", "중앙값"))
+
+
+@pytest.mark.parametrize("use", TYPES)
+def test_comparing_12_and_24_months_excludes_later_deals_and_stops_at_first_window(use, monkeypatch):
+    # 기준일 다음 날의 누락 자료도 이전 시점의 비교 결과에 영향을 주면 안 된다.
+    sales = {"202601": [dict(dealDay="19", excluUseAr=""), dict(dealDay="19", dealAmount="12,345")],
+             "202501": [dict(excluUseAr="45", dealAmount="9,000")]}
+    monkeypatch.setenv("MARKET_MAX_MONTHS", "24")
+    short, calls = compare(sales, use=use, max_months=12)
+    assert calls == MONTHS and short.market_no_match and short.market_months == 12
+    long, calls = compare(sales, use=use, max_months=None)
+    assert calls == [*MONTHS, "202501", *(f"2024{m:02}" for m in range(12, 1, -1))]
+    assert long.market_price == 100_000_000 and long.market_date == date(2025, 1, 14)
+    assert long.market_months == 24 and not long.market_no_match and "24개월" in long.market_source
+    sales["202511"] = [dict(dealAmount="11,000")]
+    first, calls = compare(sales, use=use, max_months=24)
+    assert calls == MONTHS[:3] and first.market_months == 3 and first.market_price == 110_000_000
+
+
+def test_optional_window_must_be_complete_to_confirm_empty():
+    empty, calls = compare({}, max_months=24)
+    assert len(calls) == len(set(calls)) == 24 and calls[-1] == "202402"
+    assert empty.market_no_match and empty.market_months == 24
+    assert "24개월" in empty.market_source and "0건" in empty.market_source
+
+    def fail(month, page):
+        if month == "202402":
+            raise TimeoutError
+
+    partial, calls = compare({"202501": [dict(dealAmount="11,000")]}, max_months=24, fail=fail)
+    assert len(calls) == 24 and partial.market_status == "missing" and not partial.market_no_match
+    assert partial.market_months == 0 and partial.market_price is None and partial.public_price == 95_000_000
+
+
+@pytest.mark.parametrize("limit", [0, 6, 13, 36, "24", 24.0])
+def test_invalid_window_does_not_trigger_network_requests(limit):
+    with pytest.raises(ValueError):
+        lookup(ADDRESS, DAY, max_months=limit, fetch=lambda *_: pytest.fail("기간 설정 확인 전 요청"))
 
 
 @pytest.mark.parametrize("use", TYPES)
@@ -91,7 +129,7 @@ def test_both_boundaries_included_but_not_cancelled_future_or_other_house():
 @pytest.mark.parametrize("use", TYPES)
 def test_only_full_twelve_months_without_eligible_trades_qualifies_for_reference(use):
     result, calls = compare({"202601": [dict(cdealDay="26.01.16"), dict(excluUseAr="55.1")]}, use=use)
-    assert calls == MONTHS
+    assert calls == MONTHS and result.market_months == 12
     assert result.market_status == "missing" and result.market_no_match
     assert "12개월" in result.market_source and "0건" in result.market_source
     assert result.market_price is result.market_date is None and result.trade_count == 0
@@ -114,7 +152,7 @@ def test_final_month_failure_does_not_trigger_reference(failure, expected):
 
     result, calls = compare({}, fail=fail)
     assert calls[:12] == MONTHS
-    assert result.market_status == expected and not result.market_no_match
+    assert result.market_status == expected and not result.market_no_match and result.market_months == 0
     assert result.market_price is None and result.public_price == 95_000_000
 
 

@@ -63,7 +63,15 @@ class Snapshot:
     public_date: date | None = None
     public_source: str = "건축HUB 공동주택가격(전유부)"
     whole_house: WholeHouse | None = None
-    market_no_match: bool = False  # 12개월 매매 응답을 정상 대조하고 적합한 거래가 없을 때만 참
+    market_no_match: bool = False  # 설정한 최대 기간을 정상 대조하고 적합한 거래가 없을 때만 참
+    market_months: int = 0  # 가격 또는 0건을 확정한 기간. 미확인이면 0
+
+
+def _trade_windows(max_months: int | None) -> tuple[int, ...]:
+    limit = Settings().market_max_months if max_months is None else max_months
+    if type(limit) is not int or limit not in (12, 24):
+        raise ValueError("매매 조회 기간 상한은 12 또는 24개월이어야 합니다.")
+    return (3, 6, 12, 24) if limit == 24 else (3, 6, 12)
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -334,6 +342,17 @@ def _single_title(rows: Iterable[_Row], lot: _Row, unit: _Row, road: str, day: d
     return title
 
 
+def _deal_date(row: _Row) -> date | None:
+    # 기준일 이후 거래는 면적·가격의 누락 여부까지 포함해 비교에 영향을 주지 않는다.
+    raw = f"{row.get('dealYear', '')}-{row.get('dealMonth', '')}-{row.get('dealDay', '')}"
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}", raw):
+        return None
+    try:
+        return date(int(row["dealYear"]), int(row["dealMonth"]), int(row["dealDay"]))
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True)
 class _Trade:
     when: date
@@ -355,14 +374,14 @@ def _summarize(result: Snapshot, months: int, target: Fraction, selected: list[_
     amounts = (_positive(trade.amount) * 10_000 * target / trade.area for trade in selected)
     basis = "동일 전용면적" if selected[0].area == target else "전용면적 ±10% ㎡당 환산"
     return replace(
-        result, market_status="checked", market_price=int(median(amounts)),
+        result, market_status="checked", market_price=int(median(amounts)), market_months=months,
         market_date=max(trade.when for trade in selected), trade_count=len(selected),
         market_source=f"{result.market_source}({months}개월 · {basis} 중앙값)",
     )
 
 
 def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snapshot,
-            building: str, *, approved: date | None = None) -> Snapshot:
+            building: str, *, windows: tuple[int, ...], approved: date | None = None) -> Snapshot:
     service, name = _SALES[use]
     url = _BASE + f"RTMSDataSvc{service}/getRTMSDataSvc{service}"
     jibun = ("산" if address.mountain else "") + str(int(address.bun))
@@ -379,7 +398,6 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
     nearby: list[_Trade] = []
     uncertain = False
     month = day.replace(day=1)
-    windows = (3, 6, 12)
     for months in range(1, windows[-1] + 1):
         params = {"LAWD_CD": address.adm_cd[:5], "DEAL_YMD": month.strftime("%Y%m")}
         for row in _pages(fetch, url, params):
@@ -388,6 +406,9 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
             if ((row.get("sggCd") and row["sggCd"] != params["LAWD_CD"])
                     or (row.get("umdNm") and row["umdNm"] != address.emd_nm)
                     or (row.get("jibun") and row["jibun"].replace(" ", "") != jibun)):
+                continue
+            when = _deal_date(row)
+            if when is not None and when.replace(day=1) == month and when > day:
                 continue
             # 대상 필지일 수 있는 행을 대조하지 못했다면 정상 0건으로 확정할 수 없다.
             if not all(row.get(k) for k in ("sggCd", "umdNm", "jibun")):
@@ -428,14 +449,12 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
             area = Fraction(_area(row["excluUseAr"]))
             if abs(area - target) * 10 > target:
                 continue
-            if not re.fullmatch(r"[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}",
-                                f"{row['dealYear']}-{row['dealMonth']}-{row['dealDay']}"):
+            if when is None:
                 raise ValueError
-            when = date(int(row["dealYear"]), int(row["dealMonth"]), int(row["dealDay"]))
             if when.replace(day=1) != month:
                 uncertain = True
                 continue
-            if when > day or (approved and when < approved):
+            if approved and when < approved:
                 continue
             identity = row.get("aptSeq", "") if use == "아파트" else trade_name
             candidates = exact if area == target else nearby
@@ -449,8 +468,8 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
         month = (month - timedelta(days=1)).replace(day=1)
     if uncertain:
         return result
-    return replace(result, market_no_match=True,
-                   market_source=f"{result.market_source}(12개월 · 전용면적 ±10% 내 비교 거래 0건)")
+    return replace(result, market_no_match=True, market_months=windows[-1],
+                   market_source=f"{result.market_source}({windows[-1]}개월 · 전용면적 ±10% 내 비교 거래 0건)")
 
 
 _UNAVAILABLE = (OSError, HTTPException)
@@ -472,7 +491,8 @@ def _house_type(title: _Row) -> str | None:
     return None
 
 
-def _house(address: "Address", day: date, lot: _Row, fetch: _Fetch, price_fetch: _Fetch | None) -> Snapshot:
+def _house(address: "Address", day: date, lot: _Row, fetch: _Fetch, price_fetch: _Fetch | None,
+           *, max_months: int) -> Snapshot:
     from engine.market import detached_sales, individual
 
     # 일반건축물대장(1/2)은 전유부와 달리 건물 한 동에 대한 자료다.
@@ -510,15 +530,16 @@ def _house(address: "Address", day: date, lot: _Row, fetch: _Fetch, price_fetch:
         # 같은 필지에 있던 이전 건물의 가격일 수 있다.
         price = individual.Price(source=price.source)
     sales = detached_sales.lookup(address, day, house_type=use, total_area_m2=total,
-                                  land_area_m2=land, fetch=fetch)
+                                  land_area_m2=land, fetch=fetch, max_months=max_months)
     return Snapshot(building_status="checked", building_use=use, whole_house=WholeHouse(
         title["mgmBldrgstPk"], total, land, sales, price,
     ))
 
 
 def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
-           individual_fetch: _Fetch | None = None) -> Snapshot:
-    """정규화된 주소로 조회한다. 금액은 원 단위, 시세는 비교 매매 표본의 중앙값."""
+           individual_fetch: _Fetch | None = None, max_months: int | None = None) -> Snapshot:
+    """as_of까지의 자료만 대조한다. 최대 기간은 기본 설정 또는 평가용 인자로 정한다."""
+    windows = _trade_windows(max_months)
     result = Snapshot()
     if not address.ho and not getattr(address, "road_address", ""):
         return result
@@ -528,11 +549,11 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
            "platGbCd": "1" if address.mountain else "0", "bun": address.bun, "ji": address.ji}
     try:
         if not address.ho:
-            return _house(address, as_of, lot, fetch, individual_fetch)
+            return _house(address, as_of, lot, fetch, individual_fetch, max_months=windows[-1])
         rows = _pages(fetch, _HUB + "getBrExposPubuseAreaInfo", lot)
         first = next(rows, None)
         if first is None:
-            return _house(address, as_of, lot, fetch, individual_fetch)
+            return _house(address, as_of, lot, fetch, individual_fetch, max_months=windows[-1])
         # 전유부가 있는데 호실이 불분명한 경우에는 일반대장 가격으로 대체하지 않는다.
         unit = _unit(chain((first,), rows), lot, address)
         if not unit or not unit.get("mgmBldrgstPk"):
@@ -596,7 +617,7 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
         return result
     result = replace(result, market_source=f"국토교통부 {use} 매매 실거래가")
     try:
-        compared = _trades(fetch, address, as_of, use, result, building, approved=approved)
+        compared = _trades(fetch, address, as_of, use, result, building, windows=windows, approved=approved)
         if basis and (compared.market_status == "checked" or compared.market_no_match):
             return replace(compared, market_source=f"{compared.market_source} · {basis}")
         return compared
