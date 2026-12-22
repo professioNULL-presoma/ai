@@ -62,6 +62,7 @@ def test_without_registry_key(client):
     {"contract_date": "2026-12"},
     {"user_checks": {"unknown": True}},
     {"address": ""},
+    {"address": "   "},
 ])
 def test_invalid_input(client, patch):
     req = {**load("02_senior_mortgage"), **patch}
