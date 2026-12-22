@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     llm_extract_timeout_sec: int = 90
     llm_review_timeout_sec: int = 180
 
+    # 공공데이터포털 (건축HUB·실거래가)
+    data_go_kr_service_key: SecretStr = SecretStr("")
+    market_max_months: int = 12  # 매매 비교 상한. 개발용 평가에서 24개월과 비교한다.
+
     # S3
     aws_region: str = "ap-northeast-2"
     s3_bucket: str = ""
