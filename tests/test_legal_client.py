@@ -124,6 +124,7 @@ def test_committed_corpus_is_clean():
         if d["kind"] == "law":
             assert d["text"] and d["effective_date"] <= corpus["built_on"].replace("-", "")
         else:
+            assert d["id"] == f"prec:{d['case_no']}"
             assert (d["summary"] or d["holdings"]) and build.relevant(d)
     raw = json.dumps(corpus, ensure_ascii=False)
     assert "OC=" not in raw and "판례내용" not in raw

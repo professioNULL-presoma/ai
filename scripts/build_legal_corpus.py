@@ -87,7 +87,8 @@ def build(client: LawClient, today: date) -> dict:
                 continue
             seen.add(r["id"])
             kept += 1
-            docs.append({"id": f"prec:{p['case_no']}", "kind": "prec", "query": q, **p, "url": prec_url(r["id"])})
+            # p의 id(판례일련번호)가 문서 id를 덮지 않게 뒤에서 정한다
+            docs.append({**p, "id": f"prec:{p['case_no']}", "kind": "prec", "query": q, "url": prec_url(r["id"])})
         if not kept:
             missing.append(f"판례 검색 '{q}': 관련 대법원 판례 없음")
     return {"built_on": today.isoformat(), "source": "국가법령정보 공동활용 API", "laws": laws, "docs": docs,
