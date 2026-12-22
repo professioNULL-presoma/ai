@@ -49,6 +49,7 @@ from engine.scoring import SCORED_IDS  # noqa: E402
 FIXTURES = ROOT / "tests" / "fixtures"
 AUTO_IDS = sorted(SCORED_IDS - USER_CHECK_IDS)  # 엔진이 자료로 확인하는 7개
 FLAGGED = {Grade.CAUTION, Grade.NEEDS_CHECK}
+NO_GRADE = "등급 없음"  # 등기부를 읽지 못한 1단계 결과. 피해 재현율에선 놓친 것으로, 오경보율에선 경보로 센다
 # 재현율 목표는 근거 부족(확인 범위가 좁아 확인 필요)을 뺀 값으로 본다. 전부 근거 부족이면 그냥 재현율은 100%가 되기 때문이다.
 TARGETS = {"grade_agreement": 0.80, "damage_recall_with_evidence": 0.90}
 CASE_FIELDS = ["case_id", "label", "split", "answer_grade", "engine_grade", "result",
@@ -60,7 +61,7 @@ class CaseResult:
     case_id: str
     label: str
     split: str
-    answer_grade: str
+    answer_grade: str  # 확인 양호·주의·확인 필요 또는 등급 없음
     engine_grade: str
     result: str  # 일치 / 오판 / 근거 부족 / 정답 없음
     checked: int
@@ -142,8 +143,14 @@ def is_insufficient(res: CheckResponse, cfg: ScoringConfig) -> bool:
     """강제 규칙이 아니라 확인 범위가 좁아서 확인 필요가 된 경우."""
     forced = any(i.id in cfg.force_ids and i.status is ItemStatus.CHECKED and i.passed is False
                  for i in res.items) and cfg.force_rule
+    if res.grade is None:  # 등기부를 읽지 못해 등급 자체가 없음
+        return True
     return res.grade is Grade.NEEDS_CHECK and not forced and (
         res.score.checked == 0 or res.score.checked < len(SCORED_IDS) * cfg.min_coverage)
+
+
+def _grade_label(res: CheckResponse) -> str:
+    return res.grade.value if res.grade else NO_GRADE
 
 
 def evaluate_case(
@@ -165,17 +172,17 @@ def evaluate_case(
         elif got.passed is not expected:
             wrong.append(item_id.value)
     answer = row.get("answer_grade", "").strip()
-    if answer and answer not in {g.value for g in Grade}:
+    if answer and answer not in {g.value for g in Grade} | {NO_GRADE}:
         raise ValueError(f"{row['case_id']}: 정답 등급이 아닙니다: {answer}")
     if not answer:
         result = "정답 없음"
-    elif answer == res.grade.value:
+    elif answer == _grade_label(res):
         result = "일치"
     elif is_insufficient(res, cfg):
         result = "근거 부족"
     else:
         result = "오판"
-    return CaseResult(row["case_id"], row.get("label", ""), row.get("split", ""), answer, res.grade.value,
+    return CaseResult(row["case_id"], row.get("label", ""), row.get("split", ""), answer, _grade_label(res),
                       result, res.score.checked, res.score.passed, res.score.missing, wrong, missing,
                       answered_items=answered), res
 

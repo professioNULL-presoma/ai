@@ -78,8 +78,8 @@ def test_recall_with_evidence_excludes_insufficient(tmp_path):
                 r["label"] = "피해"
 
     m = run_eval.run(_copy(tmp_path, edit))[0]["metrics"]
-    assert m["damage_recall"] == 1.0  # 피해 4건 모두 주의 이상
-    assert m["damage_recall_with_evidence"] == 0.75  # F05는 자료 부족으로 확인 필요
+    assert m["damage_recall"] == 0.75  # F05는 등기부가 없어 등급 없음 → 놓친 것으로 센다
+    assert m["damage_recall_with_evidence"] == 0.75
 
 
 def test_split_filter():
@@ -132,7 +132,7 @@ def test_registry_pdf_missing_file_is_missing(tmp_path):
         encoding="utf-8",
     )
     summary, cases = run_eval.run(answers)
-    assert cases[0].engine_grade == "확인 필요"
+    assert cases[0].engine_grade == "등급 없음"  # 등기부 파일이 없으면 1단계 결과
     assert cases[0].result == "근거 부족"
     assert summary["metrics"]["auto_item_missing_rate"] > 0.5
 

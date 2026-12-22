@@ -62,7 +62,10 @@ def test_without_registry_key(client):
     body = res.json()
     items = {i["id"]: i for i in body["items"]}
     assert items["prior_mortgage"]["status"] == ItemStatus.MISSING
-    assert body["grade"] == "확인 필요"
+    # 1단계: 등기부 없이는 등급 없이 몇 개 중 몇 개 통과만
+    assert body["grade"] is None
+    assert "등기부를 올리면" in body["notice"]
+    assert body["registry_viewed_on"] is None
 
 
 @pytest.mark.parametrize("patch", [
@@ -100,3 +103,32 @@ def test_log_has_no_address(client, monkeypatch, caplog):
     assert "check 완료" in caplog.text
     assert req["address"] not in caplog.text
     assert req["registry_s3_key"] not in caplog.text
+
+
+def test_other_deposits_is_optional_and_not_negative(client, fixture_registry):
+    req = load("02_senior_mortgage")
+    assert client.post("/check", json={**req, "other_deposits": 30_000_000}).status_code == 200
+    assert client.post("/check", json={**req, "other_deposits": None}).status_code == 200
+    assert client.post("/check", json={**req, "other_deposits": -1}).status_code == 422
+
+
+def test_stale_registry_notice(client, monkeypatch):
+    from datetime import date
+
+    def viewed(day):
+        def run(req):
+            items = stub.load_items(req, "registry_items.json", registry.ITEM_IDS)
+            facts = stub.load_facts(req).model_copy(update={"viewed_on": day})
+            return items, facts
+        return run
+
+    req = load("02_senior_mortgage")  # 계약일 2026-12-20
+    monkeypatch.setattr(registry, "run", viewed(date(2026, 12, 18)))
+    body = client.post("/check", json=req).json()
+    assert body["registry_viewed_on"] == "2026-12-18"
+    assert "최신 등기부" not in body["notice"]
+
+    monkeypatch.setattr(registry, "run", viewed(date(2026, 10, 1)))
+    body = client.post("/check", json=req).json()
+    assert "최신 등기부로 다시 확인" in body["notice"]
+    assert body["grade"] == "주의"  # 안내만 붙고 등급은 그대로
