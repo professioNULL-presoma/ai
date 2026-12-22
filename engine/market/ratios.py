@@ -23,6 +23,11 @@ class RatioPolicy(BaseModel):
     jeonse_limit: Decimal | None = Field(default=None, gt=0)
     senior_limit: Decimal | None = Field(default=None, gt=0)
 
+    @classmethod
+    def review(cls) -> "RatioPolicy":
+        """팀 검토용 비교선. 보증 가입 심사와는 별개이며 호출자가 직접 선택한다."""
+        return cls(jeonse_limit=Decimal("0.90"), senior_limit=Decimal("1.26"))
+
 
 class HugInputs(BaseModel):
     """신규 반환보증의 가격 적용순위와 선순위 공제 범위를 별도로 확인한 경우에만 전달."""
@@ -66,7 +71,7 @@ def _compare(item_id: ItemId, numerator: int, denominator: int, limit: Decimal |
 
 
 def _reference_ratio(
-    amount: int, description: str, *, price: int, label: str, source: str, priority: str,
+    amount: int, description: str, *, months: int, price: int, label: str, source: str, priority: str,
 ) -> ItemResult:
     """140%는 참고 금액에만 적용한다. 호별 전세가율 값과 비교 기준을 비워 둔다."""
     # 원 단위 가격 × 7/5를 정확히 표시하고 비율을 구한 뒤에만 소수점 둘째 자리로 반올림한다.
@@ -75,20 +80,16 @@ def _reference_ratio(
     percent = round(Fraction(amount * 10_000 * 5, price * 7))
     return _pending(
         ItemId.JEONSE_RATIO, f"집사 참고 비율 · {source} · {_HUG}",
-        f"12개월간 비교 매매 0건. {label} {price:,}원 × 140% = 참고 주택가격 {reference}원. "
+        f"{months}개월간 비교 매매 0건. {label} {price:,}원 × 140% = 참고 주택가격 {reference}원. "
         f"{description}의 참고 비율 {percent // 100}.{percent % 100:02d}% (점수 제외). "
         f"보증 심사 시 {priority} 적용 순위와 감정평가서 우선 적용 여부를 확인하세요.",
     )
 
 
-def _can_reference(
-    sale_no_match: bool, sale_price: int | None, sale_status: str | None,
-    public_price: int | None, public_source: str, public_status: str | None,
-) -> bool:
-    # 미확보 상태만으로는 정상 0건과 통신·식별 실패를 구분할 수 없다.
-    return (sale_no_match is True and sale_price is None and sale_status == ItemStatus.MISSING
-            and public_status == ItemStatus.CHECKED and _available(public_price, public_status)
-            and bool(public_price) and bool(public_source))
+def _empty_search(no_match: bool, months: int, price: int | None, status: str | None) -> bool:
+    # 중간 구간의 0건이나 통신 실패에는 참고 주택가격을 쓰지 않는다.
+    return (no_match is True and type(months) is int and months in (12, 24)
+            and price is None and status == ItemStatus.MISSING)
 
 
 _UNIT_PRIORITY = {
@@ -149,7 +150,8 @@ def calculate(
     prior_deposits: int | None = None, debt_status: str | None = None,
     policy: RatioPolicy = RatioPolicy(), hug: HugInputs | None = None,
     public_label: Literal["공시가격", "기준시가"] = "공시가격",
-    building_use: str | None = None, sale_no_match: bool = False,
+    building_use: str | None = None, sale_no_match: bool = False, sale_months: int = 12,
+    registered_deposits: int | None = None,
 ) -> list[ItemResult]:
     """금액은 원, 비율은 1이 100%다. 확인된 선순위 보증금이 없을 때만 0을 전달한다."""
     jeonse, senior = ItemId.JEONSE_RATIO, ItemId.SENIOR_DEBT_RATIO
@@ -166,23 +168,25 @@ def calculate(
             _pending(ItemId.GUARANTEE_INSURANCE, _HUG, reason, debt_status),
             _pending(senior, public_basis, reason, public_status, debt_status),
         ]
+    empty = _empty_search(sale_no_match, sale_months, sale_price, sale_status)
+    has_public = _available(public_price, public_status) and bool(public_price) and bool(public_source)
     if _available(sale_price, sale_status) and sale_price and sale_source:
         note = " (월세 제외, 보증금만 반영)" if req.monthly_rent else ""
         sale_item = _compare(
             jeonse, req.deposit, sale_price, policy.jeonse_limit, sale_basis,
             f"보증금 {req.deposit:,}원{note}, 매매 시세 {sale_price:,}원",
         )
-    elif (building_use in _UNIT_PRIORITY and public_price is not None
-          and _can_reference(sale_no_match, sale_price, sale_status, public_price, public_source, public_status)):
+    elif empty and building_use in _UNIT_PRIORITY and has_public and public_status == ItemStatus.CHECKED:
         note = " (월세 제외)" if req.monthly_rent else ""
         sale_item = _reference_ratio(
-            req.deposit, f"내 보증금 {req.deposit:,}원{note}", price=public_price, label=public_label,
+            req.deposit, f"내 보증금 {req.deposit:,}원{note}", months=sale_months, price=public_price,
+            label=public_label,
             source=f"{sale_source} · {public_source}" if sale_source else public_source,
             priority=_UNIT_PRIORITY[building_use],
         )
-    elif sale_no_match is True and sale_status == ItemStatus.MISSING and sale_price is None:
-        sale_item = _pending(jeonse, sale_basis, f"12개월간 비교 매매 0건. 주택 유형과 {public_label} 확인 필요",
-                             public_status)
+    elif empty:
+        sale_item = _pending(jeonse, sale_basis,
+                             f"{sale_months}개월간 비교 매매 0건. 주택 유형과 {public_label} 확인 필요", public_status)
     else:
         sale_item = _pending(jeonse, sale_basis, "매매 시세와 출처 확인 필요", sale_status)
 
@@ -190,9 +194,19 @@ def calculate(
     if not _available(debt, debt_status):
         debt = None
     prior = prior_deposits if _available(prior_deposits, None) else None
-    if debt is None or prior is None or not (
-        _available(public_price, public_status) and public_price and public_source
-    ):
+    # 등기된 임차권의 금액만으로는 순위와 미등기 임차인의 보증금을 알 수 없다.
+    # 별도로 확인한 선순위 합계(0원 포함)가 있으면 등기액을 다시 더하지 않는다.
+    if (prior_deposits is None and _available(registered_deposits, debt_status)
+            and debt is not None and has_public):
+        total = debt + registered_deposits + req.deposit
+        pct = round(Fraction(total * 10_000, public_price))
+        senior_item = _pending(
+            senior, f"{public_basis} · 등기부 을구 주택임차권",
+            f"채권최고액 {debt:,}원, 주택임차권 보증금 {registered_deposits:,}원, 내 보증금 {req.deposit:,}원. "
+            f"{public_label} {public_price:,}원 대비 등기 기준 참고 비율 {pct // 100}.{pct % 100:02d}% "
+            "(점수 제외). 임차권의 순위와 미등기 임차인의 보증금 확인 필요",
+        )
+    elif debt is None or prior is None or not has_public:
         debt_note = "채권최고액 미확인" if debt is None else f"채권최고액 {debt:,}원"
         prior_note = "선순위 보증금 미확인" if prior is None else f"선순위 보증금 {prior:,}원"
         senior_item = _pending(

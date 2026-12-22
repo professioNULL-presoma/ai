@@ -50,6 +50,47 @@ def test_exact_comparisons_before_display_rounding(delta, expected):
     assert "가상 실거래" in sale.source and "가상 공시가격" in senior.source
 
 
+@pytest.mark.parametrize("delta, passed", [(0, True), (1, False)])
+def test_review_thresholds_require_opt_in_and_leave_guarantee_separate(delta, passed):
+    options = dict(deposit=90_000_000 + delta, debt=36_000_000, sale_price=100_000_000, hug=None)
+    sale, guarantee, senior = run(policy=RatioPolicy.review(), **options)
+    assert (sale.threshold, senior.threshold) == (0.90, 1.26)
+    assert sale.passed is senior.passed is passed
+    assert guarantee.status == "missing" and guarantee.threshold is guarantee.passed is None
+    assert all(i.threshold is None for i in run(policy=RatioPolicy(), **options))
+
+
+@pytest.mark.parametrize("amount, pct", [(0, "110.00%"), (20_000_000, "130.00%")])
+def test_registered_leases_are_a_reference_only_without_proof_of_priority(amount, pct):
+    _, limit, senior = run(debt=10_000_000, registered_deposits=amount, prior_deposits=None,
+                           policy=RatioPolicy.review())
+    assert f"주택임차권 보증금 {amount:,}원" in senior.evidence
+    assert f"등기 기준 참고 비율 {pct} (점수 제외)" in senior.evidence
+    assert "미등기" in senior.evidence and "주택임차권" in senior.source
+    for item in limit, senior:
+        assert item.status == "missing" and item.passed is item.threshold is item.value is None
+
+
+@pytest.mark.parametrize("prior", [0, 20_000_000])
+def test_confirmed_prior_total_replaces_registered_amount_in_both_comparisons(prior):
+    _, limit, senior = run(debt=10_000_000, registered_deposits=20_000_000, prior_deposits=prior)
+    assert limit.threshold == 116_000_000 - prior
+    assert senior.value == (110_000_000 + prior) / 100_000_000
+    assert "등기 기준" not in senior.evidence
+
+
+@pytest.mark.parametrize("changes", [
+    {"registered_deposits": None}, {"registered_deposits": False}, {"registered_deposits": -1},
+    {"debt_status": "unreadable"}, {"debt_status": "missing"}, {"debt": None},
+    {"dates": ["2026-12-21"]}, {"public_status": "unreadable"}, {"public_source": " "},
+])
+def test_no_registered_reference_from_unknown_or_stale_values(changes):
+    _, limit, senior = run(**(dict(debt=10_000_000, prior_deposits=None, registered_deposits=20_000_000)
+                             | changes))
+    assert "등기 기준" not in senior.evidence
+    assert limit.passed is senior.passed is senior.threshold is senior.value is None
+
+
 def test_passes_price_only_but_exceeds_remaining_limit():
     _, guarantee, senior = run(debt=30_000_000)
     assert guarantee.value < 126_000_000  # 단순히 공시가격의 126%와 비교한 경우

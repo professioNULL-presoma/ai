@@ -68,6 +68,24 @@ def test_unreadable_alternative_is_not_confused_with_no_result():
     assert unit(public_status="missing")[0].status == "missing"
 
 
+@pytest.mark.parametrize("months", [0, 3, 6, 12, 24, 36, 24.0, True, None])
+def test_reference_requires_completed_search_and_labels_actual_window(months):
+    evidence = WholeHouseEvidence(building_id="sample", as_of=DAY, owner_confirmed=True,
+                                  prior_deposits=35_000_000)
+    whole = calculate_whole_house(REQ, FACTS, building_id="sample", evidence=evidence,
+                                  sale_months=months, **INPUTS)[0]
+    complete = type(months) is int and months in (12, 24)
+    for result in (unit(sale_months=months)[0], whole):
+        assert ("140%" in result.evidence) is complete
+        assert ("비교 매매 0건" in result.evidence) is complete
+        if complete:
+            assert f"{months}개월간 비교 매매 0건" in result.evidence
+        assert result.passed is result.value is result.threshold is None
+    missing = unit(sale_months=months, public_price=None)[0]
+    assert ("비교 매매 0건" in missing.evidence) is complete
+    assert "140%" not in missing.evidence
+
+
 def test_actual_sale_wins_and_does_not_use_adjusted_public_price():
     price, guarantee, senior = unit(sale_no_match=False, sale_price=150_000_000, sale_status="checked")
     assert price.value == 0.8 and price.passed is True
