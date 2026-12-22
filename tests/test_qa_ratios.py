@@ -1,8 +1,12 @@
 """계약일과 보증금, 선순위 담보채권의 경계값을 검증한다."""
 import pytest
 
+from app.registry import parse_pages
+from engine import registry
 from engine.market.ratios import HugInputs, RatioPolicy, calculate
+from engine.market.whole_house import calculate_whole_house
 from engine.schema import CheckRequest, RegistryFacts
+from tests.registry_demo import BASE
 
 
 def check(dates, debt=10_000_000, deposit=10_000_000):
@@ -55,6 +59,38 @@ def test_debt_condition_does_not_override_known_limit_failure():
     _, limit, _ = check(["2024-01-01"], debt=60_000_001, deposit=30_000_000)
     assert limit.status == "checked" and limit.passed is False
     assert limit.threshold == 29_999_999
+
+
+@pytest.mark.parametrize("other,expected", [
+    (None, None), (0, None), (69_999_999, None), (70_000_000, 1.4), (80_000_000, 1.5),
+])
+def test_partial_lease_amounts_only_check_the_user_total(other, expected):
+    req = CheckRequest(address="가상동", contract_date="2026-12-20", deposit=70_000_000,
+                       monthly_rent=0, other_deposits=other)
+    # 유효한 보증금은 최소 7천만 원이다. 말소한 5천만 원과 계약 뒤의 6천만 원은 제외한다.
+    doc = parse_pages([BASE + "\n【을구】\n"
+                       "1 주택임차권 2024년3월1일 보증금 금30,000,000원\n"
+                       "2 주택임차권 2024년4월1일 보증금 금40,000,000원\n"
+                       "3 주택임차권 2024년5월1일\n"
+                       "4 주택임차권 2024년6월1일 보증금 금50,000,000원\n"
+                       "5 4번주택임차권등기말소 2026년12월20일\n"
+                       "6 주택임차권 2026년12월21일 보증금 금60,000,000원"])
+    _, facts = registry.evaluate(req, doc)
+    assert facts.tenant_deposit_total is None
+    assert "_tenant_deposit_subtotal" not in facts.model_dump_json()
+    assert "_tenant_deposit_subtotal" not in RegistryFacts.model_json_schema()["properties"]
+    price = dict(public_price=100_000_000, public_source="가상 가격", public_status="checked")
+    for _, guarantee, senior in (calculate(req, facts, **price),
+                                 calculate_whole_house(req, facts, building_id="가상동", **price)):
+        assert guarantee.threshold is guarantee.passed is None
+        assert senior.value == expected
+        if expected is None:
+            assert senior.status == "missing" and senior.passed is senior.threshold is None
+            assert ("불일치" in senior.evidence) is (other is not None)
+            assert "참고 비율" not in senior.evidence
+        else:
+            assert senior.status == "checked" and senior.passed is False
+            assert "등기액 미확인" in senior.evidence
 
 
 def test_overflowing_sum_is_not_scored():

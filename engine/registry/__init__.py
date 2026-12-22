@@ -169,7 +169,8 @@ def evaluate(req: CheckRequest, document: dict, *, recent_days: int | None = Non
         ]
         # 보증금이 불명확해도 임차권 등기 자체는 권리 제한 근거다.
         deposits = [row.get("deposit") for row in leases]
-        tenant_total = None if None in deposits else sum(deposits)
+        known_deposits = sum(amount for amount in deposits if amount is not None)
+        tenant_total = None if None in deposits else known_deposits
         for row, amount in zip(leases, deposits):
             label = "미확인" if amount is None else f"{amount:,}원"
             limits.append(f"을구 {_ref(row)}, 보증금 {label}")
@@ -187,6 +188,8 @@ def evaluate(req: CheckRequest, document: dict, *, recent_days: int | None = Non
         transfer, last_date = _transfer(last, req.contract_date, recent_days)
         facts = RegistryFacts(senior_debt_total=total, tenant_deposit_total=tenant_total,
                               mortgage_dates=dates, last_transfer_date=last_date, viewed_on=viewed_on)
+        if tenant_total is None:
+            facts._tenant_deposit_subtotal = known_deposits
         return [loan, restriction, transfer, building_item], facts
     except (KeyError, ValueError, TypeError):
         return unavailable()

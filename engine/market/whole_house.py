@@ -113,7 +113,8 @@ def calculate_whole_house(
     elif not _available(prior_deposits, None):
         reason = "다른 임차인의 선순위 보증금 범위 확인 필요"
     else:
-        reason = _deposit_issue(req.other_deposits, registered, confirmed_prior)
+        reason = _deposit_issue(req.other_deposits, registered, confirmed_prior,
+                                subtotal=facts._tenant_deposit_subtotal)
     if reason:
         return [
             _pending(jeonse, sale_basis, f"{unit_note}. {reason}", sale_status, debt_status),
@@ -130,18 +131,22 @@ def calculate_whole_house(
         note = f"다른 임차인 선순위 보증금 {confirmed_prior:,}원"
     amounts = (f"채권최고액 {debt:,}원, {note}, 내 보증금 {req.deposit:,}원, "
                f"건물 전체 합산 {total:,}원")
+    empty = _empty_search(sale_no_match, sale_months, sale_price, sale_status)
     has_public = _available(public_price, public_status) and bool(public_price) and bool(public_source)
     if sale_price and sale_source and _available(sale_price, sale_status):
         # 비교 거래는 참고 금액이다. 응답의 전세가율 값과 기준에는 절대 넣지 않는다.
         pct = round(Fraction(total * 10_000, sale_price))
         unit_note += f". {amounts}. 건물 매매 비교가격 {sale_price:,}원 대비 {pct // 100}.{pct % 100:02d}%"
         sale_item = _pending(jeonse, sale_basis, unit_note, sale_status)
-    elif (has_public and public_status == ItemStatus.CHECKED
-          and _empty_search(sale_no_match, sale_months, sale_price, sale_status)):
+    elif empty and has_public and public_status == ItemStatus.CHECKED:
         sale_item = _reference_ratio(
             total, f"{unit_note}. {amounts}", months=sale_months, price=public_price, label="개별주택가격",
             source=f"{sale_basis} · {public_basis}", priority="개별주택가격",
         )
+    elif empty:
+        sale_item = _pending(jeonse, f"{sale_basis} · {public_basis}",
+                             f"{unit_note}. {sale_months}개월간 비교 매매 0건. 개별주택가격 확인 필요",
+                             public_status)
     else:
         sale_item = _pending(jeonse, sale_basis, unit_note, sale_status)
     if has_public:
