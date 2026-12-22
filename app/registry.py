@@ -174,6 +174,197 @@ def _entries(lines, section):
     return list(records.values())
 
 
+# 인터넷등기소 5열 표. 목적과 권리자 칸을 합치면 주소가 순위로,
+# 원인이나 설명에 적힌 말소 문구가 실제 말소로 인식될 수 있다.
+GRID_RANK = re.compile(r"(\d+(?:-\d+)?)(?:\(전\d+(?:-\d+)?\))?")
+GRID_TARGET = re.compile(r"(\d+(?:-\d+)?)번(\(\d+\))?(.+)")
+SHARE = r"\d+번(?![^,\d]*말소)[^,\d]+지분(?:전부|\d+분의\d+중일부\(\d+분의\d+\))"
+GRID_EXTRA = {
+    "갑구": {"소유권이전청구권가등기", "소유권이전담보가등기", "금지사항등기",
+           "임의경매신청", "파산선고", "파산폐지", "가압류변경", "강제경매경정"},
+    "을구": {"근저당권부채권근질권설정", "전세권이전", "전세권가처분"},
+}
+
+
+def _grid_rows(sheets):
+    groups = {"갑구": [], "을구": []}
+    empty = set()
+    section = None
+    for page, (text, tables) in enumerate(sheets, 1):
+        compact = "".join(text.split())
+        if "주요등기사항요약" in compact:
+            break
+        headers = 0
+        for table in tables:
+            start = "".join((table[0][0] or "").split())
+            heading = HEADING.match(start)
+            if heading:
+                section = heading[1]
+            if section not in groups:
+                continue
+            if start != "순위번호" and not heading:
+                continue
+            rows = groups[section]
+            header = False
+            for cells in table:
+                fields = ["".join((v or "").split()) for v in cells]
+                rank = fields[0]
+                if HEADING.match(rank):
+                    continue
+                if rank.strip("-") == "기록사항없음":
+                    empty.add(section)
+                    continue
+                if len(fields) != 5:
+                    raise ValueError("등기 표 열 수 불일치")
+                if fields[:3] == ["순위번호", "등기목적", "접수"]:
+                    header = True
+                    headers += 1
+                    continue
+                if not header:
+                    raise ValueError("등기 표 헤더 누락")
+                if rank:
+                    match = GRID_RANK.fullmatch(rank)
+                    if not match:
+                        raise ValueError("순위번호 불명")
+                    rows.append([page, match[1], *fields[1:]])
+                elif any(fields):
+                    if not rows:
+                        raise ValueError("이전 행 누락")
+                    if fields[1] == "소유권이전" and rows[-1][2] == "소유권이전청구권가등기" and fields[2]:
+                        # 가등기와 본등기가 순위 칸만 공유한다. 접수일은 서로 다르다.
+                        rows.append([page, rows[-1][1], "가등기에기한본등기", *fields[2:]])
+                        continue
+                    # 칸을 병합한 신탁 부기 및 페이지 경계에서 잘린 행을 열별로 연결한다.
+                    for i, part in enumerate(fields[1:], 2):
+                        rows[-1][i] += part
+        if compact.count("순위번호등기목적접수") != headers:
+            raise ValueError("등기 표 누락")
+    for sec, rows in groups.items():
+        if bool(rows) == (sec in empty):
+            raise ValueError("구역 누락 또는 기록사항 모순")
+    return groups
+
+
+def _grid_cancel(name, records):
+    # 복수 목적 말소는 순위와 목적이 모두 일치할 때만 반영한다.
+    parts = name.removesuffix("말소").split(",")
+    targets = []
+    for part in parts:
+        match = GRID_TARGET.fullmatch(part)
+        if not match:
+            raise ValueError("말소 대상 누락")
+        key = match[1] + (match[2] or "")
+        old = records.get(key)
+        if not old or old["cancelled"] or old["purpose"].endswith("말소") or key in targets:
+            raise ValueError("말소 대상 불명")
+        aliases = {"소유권이전청구권가등기": "가등기", "전세권가처분": "가처분등기",
+                   "금지사항등기": "금지사항", "지분압류": "압류"}
+        expected = old["purpose"]
+        if match[3] not in {expected, expected + "등기", aliases.get(expected)}:
+            raise ValueError("말소 대상 불일치")
+        targets.append(key)
+    for key in targets:
+        records[key]["cancelled"] = True
+    kinds = {records[key]["purpose"] for key in targets}
+    return (kinds.pop() if len(kinds) == 1 else "복수권리") + "등기말소", targets
+
+
+def _grid_entries(rows, section):
+    records = {}
+    for page, rank, purpose, receipt, cause, details in rows:
+        flags = {}
+        targets = []
+        amount = None
+        if section == "을구" and not purpose and BUILDING_NOTE.fullmatch(details):
+            purpose = "건물 한정 부기"
+            target = details.split("번")[0]
+            if target not in records or not rank.startswith(target + "-"):
+                raise ValueError("건물 한정 부기 대상 불명")
+            targets = [target]
+        day = DATE.match(receipt)
+        if not receipt and purpose in {"건물 한정 부기", "금지사항등기"}:
+            day = re.search(DATE.pattern + r"부기$", details)
+        if not receipt and re.fullmatch(r"\d+(?:-\d+)?번(?:등기명의인표시변경|금지사항등기말소)", purpose):
+            day = re.search(DATE.pattern + r"(?:부기|등기)$", details)
+        if not day or len(DATE.findall(receipt)) > 1:
+            raise ValueError("접수일 누락 또는 복수 접수")
+        if not receipt:
+            flags["date_source"] = "부기" if details.endswith("부기") else "등기"
+        if purpose == "가등기에기한본등기":
+            prior = records.get(rank)
+            if section != "갑구" or not prior or prior["purpose"] != "소유권이전청구권가등기":
+                raise ValueError("본등기 대상 불명")
+            main_day = date(*map(int, day.groups())).isoformat()
+            if main_day < prior["registration_date"] or "main_date" in prior:
+                raise ValueError("본등기 날짜 확인 필요")
+            prior.update(main_date=main_day, main_page=page)
+            continue
+        if section == "갑구":
+            attached = re.fullmatch(r"(소유권이전|소유권보존)(신탁|신탁재산처분에의한신탁|(\d+)번신탁등기말소)", purpose)
+            if attached:
+                purpose = attached[1]
+                if attached[3]:
+                    target = attached[3]
+                    if not records.get(target, {}).get("trust"):
+                        raise ValueError("신탁 대상 불명")
+                    flags["trust_cancel_target"] = target
+                else:
+                    flags["trust"] = True
+            elif purpose == "공유자전원지분전부이전" or re.fullmatch(rf"{SHARE}(?:,{SHARE})*이전", purpose):
+                flags["share_transfer"] = True
+                purpose = "소유권이전"
+            elif re.fullmatch(r"\d+번(?![^,\d]*말소)[^,\d]+지분압류", purpose):
+                purpose = "지분압류"
+        if any(token in purpose for token in ("일부말소", "말소회복", "말소등기말소")):
+            raise ValueError("복합 말소")
+        if purpose.endswith("말소"):
+            purpose, targets = _grid_cancel(purpose, records)
+        elif purpose != "건물 한정 부기":
+            ref = GRID_TARGET.fullmatch(purpose)
+            if ref:
+                targets = [ref[1] + (ref[2] or "")]
+                if targets[0] not in records:
+                    raise ValueError("참조 순위 누락")
+                purpose = ref[3]
+            numbered = re.fullmatch(r"(\(\d+\))근저당권설정", purpose)
+            if numbered:
+                rank += numbered[1]
+                purpose = "근저당권설정"
+            if not PURPOSE.fullmatch(purpose) and purpose not in GRID_EXTRA[section] and purpose != "지분압류":
+                raise ValueError("미지원 등기 목적")
+            if purpose == "민간임대주택등기" and section != "갑구":
+                raise ValueError("민간임대주택등기 구역 불일치")
+            if purpose == "근저당권변경":
+                if not targets or records.get(targets[0], {}).get("purpose") != "근저당권설정":
+                    raise ValueError("변경 대상 불명")
+            if purpose in {"근저당권설정", "근저당권변경"}:
+                value = AMOUNT.search(details)
+                if value and details.count("채권최고액") == 1:
+                    amount = int(value[1].replace(",", ""))
+                elif (purpose == "근저당권변경" and details.startswith("채무자")
+                      and not re.search("채권최고|최고액", details)
+                      and re.fullmatch(DATE.pattern + r"(?:계약인수|확정채무의면책적인수|회사합병)", cause)):
+                    flags["debtor_only"] = True
+                else:
+                    raise ValueError("채권최고액 판독 실패")
+            if purpose == "주택임차권":
+                value = DEPOSIT.search(details) if details.count("보증금") == 1 else None
+                flags["deposit"] = int(value[1].replace(",", "")) if value else None
+        if rank in records:
+            raise ValueError("중복 순위번호")
+        records[rank] = dict(page=page, rank=rank, purpose=purpose, targets=targets,
+                             registration_date=date(*map(int, day.groups())).isoformat(),
+                             amount=amount, cancelled=False, **flags)
+    return list(records.values())
+
+
+def _parse_grid(sheets):
+    title = _title(_sections([text for text, _ in sheets])["표제부"])
+    rows = _grid_rows(sheets)
+    return dict(status="parsed" if title else "partial", title=title,
+                gap=_grid_entries(rows["갑구"], "갑구"), eul=_grid_entries(rows["을구"], "을구"))
+
+
 def parse_pages(pages):
     groups = _sections(pages)
     title = _title(groups["표제부"])
@@ -196,11 +387,18 @@ def read_document(path, *, max_pages=None):
             if max_pages is not None and len(pdf.pages) > max_pages:
                 return failed
             pages = []
+            sheets = []
             for page in pdf.pages:
-                text = page.extract_text(x_tolerance=2) or ""
+                # 워터마크의 큰 글자만 제외한다. 일반 본문에 있는 '열람용'은 보존한다.
+                clean = page.filter(lambda obj: not (obj["object_type"] == "char"
+                                    and obj["size"] >= 40 and obj["text"] in "열람용 "))
+                text = clean.extract_text(x_tolerance=2) or ""
                 if page.images and len(text.strip()) < 40:
                     return failed
                 pages.append(text)
+                sheets.append((text, clean.extract_tables()))
+            if any("순위번호등기목적접수" in "".join(t.split()) for t, _ in sheets):
+                return _parse_grid(sheets)
     except Exception:
         # PDF 라이브러리의 예외 메시지에 원문이 포함될 수 있다.
         return failed
