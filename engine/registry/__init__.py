@@ -132,9 +132,14 @@ def evaluate(req: CheckRequest, document: dict, *, recent_days: int | None = Non
     status = document.get("status")
     unknown = ItemStatus.MISSING if status == "missing" else ItemStatus.UNREADABLE
 
+    try:
+        viewed_on = date.fromisoformat(document["viewed_on"]) if status != "missing" else None
+    except (KeyError, TypeError, ValueError):
+        viewed_on = None
+
     def unavailable():
         items = [ItemResult(id=k, status=unknown, source=SOURCE) for k in ITEM_IDS[:3]]
-        return [*items, building_item], RegistryFacts()
+        return [*items, building_item], RegistryFacts(viewed_on=viewed_on)
 
     if status != "parsed" or not document.get("title") or not document["title"].get("page"):
         return unavailable()
@@ -172,7 +177,7 @@ def evaluate(req: CheckRequest, document: dict, *, recent_days: int | None = Non
         last = next((r for r in reversed(gap) if r["purpose"] == "소유권이전"), None)
         transfer, last_date = _transfer(last, req.contract_date, recent_days)
         facts = RegistryFacts(senior_debt_total=total, tenant_deposit_total=tenant_total,
-                              mortgage_dates=dates, last_transfer_date=last_date)
+                              mortgage_dates=dates, last_transfer_date=last_date, viewed_on=viewed_on)
         return [loan, restriction, transfer, building_item], facts
     except (KeyError, ValueError, TypeError):
         return unavailable()

@@ -380,17 +380,34 @@ def _grid_entries(rows, section):
     return list(records.values())
 
 
+def _viewed_on(pages):
+    """열람일시만 사용한다. 접수일·발급일로 추정하거나 서로 다른 열람일 중 하나를 고르지 않는다."""
+    dates = set()
+    for page in pages:
+        for line in page.splitlines():
+            match = re.search(r"열람일(?:시|자)?[:：]?(\d{4})년(\d{1,2})월(\d{1,2})일", "".join(line.split()))
+            if match:
+                try:
+                    dates.add(date(*map(int, match.groups())))
+                except ValueError:
+                    return None
+    return dates.pop().isoformat() if len(dates) == 1 else None
+
+
 def _parse_grid(sheets):
     title = _title(_sections([text for text, _ in sheets])["표제부"])
     rows = _grid_rows(sheets)
     return dict(status="parsed" if title else "partial", title=title,
+                viewed_on=_viewed_on(text for text, _ in sheets),
                 gap=_grid_entries(rows["갑구"], "갑구"), eul=_grid_entries(rows["을구"], "을구"))
 
 
 def parse_pages(pages):
+    pages = list(pages)
     groups = _sections(pages)
     title = _title(groups["표제부"])
     return dict(status="parsed" if title else "partial", title=title,
+                viewed_on=_viewed_on(pages),
                 gap=_entries(groups["갑구"], "갑구"), eul=_entries(groups["을구"], "을구"))
 
 
@@ -419,6 +436,7 @@ def read_document(path, *, max_pages=None):
                     return failed
                 pages.append(text)
                 sheets.append((text, clean.extract_tables()))
+            failed["viewed_on"] = _viewed_on(pages)
             if any("순위번호등기목적접수" in "".join(t.split()) for t, _ in sheets):
                 return _parse_grid(sheets)
     except Exception:

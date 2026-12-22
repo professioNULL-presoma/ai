@@ -108,6 +108,7 @@ class RegistryFacts(BaseModel):
     )
     mortgage_dates: list[date] = Field(default_factory=list, description="말소되지 않은 근저당 접수일")
     last_transfer_date: date | None = Field(default=None, description="마지막 소유권 이전 접수일")
+    viewed_on: date | None = Field(default=None, description="등기부 열람일. 못 읽으면 null")
 
 
 class ItemResult(BaseModel):

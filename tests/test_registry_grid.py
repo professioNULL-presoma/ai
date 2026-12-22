@@ -159,3 +159,14 @@ class GridTests(TestCase):
             details = f"임차보증금금{amount}원(임차보증금1,000원중반환되지아니한금액)범위전유부분"
             doc = parse(["1", "주택임차권", DAY, "", details])
             self.assertEqual(check(doc)[1].tenant_deposit_total, expected)
+
+
+def test_viewed_date_only_from_explicit_label():
+    label = "열 람 일 시 : 2024년 2월 29일 16시05분"
+    assert parser._viewed_on([label, label]) == "2024-02-29"
+    assert parser._viewed_on([label, "열람일자：2024년3월1일"]) is None
+    assert parser._viewed_on(["접수 2024년1월1일", "열람용", "열람일시:2023년2월29일"]) is None
+    doc = parser.parse_pages([label + "\n" + BASE + "【을구】\n기록사항 없음"])
+    assert doc["viewed_on"] == "2024-02-29"
+    assert check(doc)[1].viewed_on == date(2024, 2, 29)
+    assert check(parse(EMPTY))[1].viewed_on is None
