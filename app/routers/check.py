@@ -30,6 +30,6 @@ def check(req: CheckRequest) -> CheckResponse:
         raise HTTPException(500, "확인을 완료하지 못했습니다.") from None
     log.info(
         "check 완료: %.1fs grade=%s checked=%d passed=%d missing=%d",
-        time.monotonic() - started, res.grade.value, res.score.checked, res.score.passed, res.score.missing,
+        time.monotonic() - started, res.grade.value if res.grade else "없음", res.score.checked, res.score.passed, res.score.missing,
     )
     return res

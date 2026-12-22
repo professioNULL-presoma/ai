@@ -16,6 +16,8 @@ BALANCE_DAY = ItemResult(
     evidence="잔금일 전에 등기부를 다시 열람해 계약일 이후 새로 생긴 등기가 있는지 확인해 보세요.",
     source="등기사항전부증명서",
 )
+# 계약일보다 이만큼 먼저 뗀 등기부면 최신 등기부로 다시 확인하라고 안내한다.
+STALE_REGISTRY_DAYS = 30
 
 
 def run_check(
@@ -31,4 +33,9 @@ def run_check(
     items = [*reg_items, *mkt_items, *user_check_items(req.user_checks), BALANCE_DAY]
     s = score(items)
     g, notice = grade(items, s, cfg)
-    return CheckResponse(address=req.address, items=items, score=s, grade=g, notice=notice)
+    viewed = facts.viewed_on
+    if viewed and (req.contract_date - viewed).days > STALE_REGISTRY_DAYS:
+        notice += (f" 등기부 열람일({viewed})이 계약일보다 {STALE_REGISTRY_DAYS}일 넘게 앞서 있습니다."
+                   " 그 뒤에 생긴 등기는 반영되지 않았으니 최신 등기부로 다시 확인해 보세요.")
+    return CheckResponse(address=req.address, items=items, score=s, grade=g, notice=notice,
+                         registry_viewed_on=viewed)

@@ -282,9 +282,12 @@ pytest
 
 ### `POST /check` 보증금 확인
 
-`application/json`: `{ "address", "deposit", "monthly_rent", "contract_date", "registry_s3_key", "user_checks" }`. 필드와 응답 형식은 [harness/docs/check.md](https://github.com/professioNULL-presoma/harness/blob/dev/docs/check.md)를 따른다.
+`application/json`: `{ "address", "deposit", "monthly_rent", "contract_date", "registry_s3_key", "other_deposits", "user_checks" }`. 필드와 응답 형식은 [harness/docs/check.md](https://github.com/professioNULL-presoma/harness/blob/dev/docs/check.md)를 따른다.
 
-- 응답은 항목 13개(`items`), 점수(`score`), 등급(`grade`: 확인 양호·주의·확인 필요), 안내 문구(`notice`)다
+- 응답은 항목 13개(`items`), 점수(`score`), 등급(`grade`: 확인 양호·주의·확인 필요), 안내 문구(`notice`), 등기부 열람일(`registry_viewed_on`)이다
+- **두 단계 결과**: 등기부 항목을 하나도 확인하지 못하면(미제출·판독 실패) `grade`는 `null`이고 "몇 개 중 몇 개 통과"만 준다. 등기부를 넣으면 등급까지 나온다
+- `other_deposits`: 다가구처럼 등기부에 안 나오는 다른 임차인 보증금 합계를 사용자가 입력한다(원). 모르면 `null`
+- 등기부 열람일이 계약일보다 30일 넘게 앞서면 `notice`에 최신 등기부로 다시 확인하라는 안내가 붙는다
 - 등기부를 못 받았거나 외부 자료 조회가 실패한 항목은 오류가 아니라 `200` + `missing`으로 응답한다
 - 입력 오류는 `422`, 처리 중 예외는 `500`이다. 500 응답과 로그에는 예외 종류만 남기고 메시지(등기부 원문이 섞일 수 있음)는 남기지 않는다
 - 로그에는 처리 시간, 등급, 점수만 남긴다. 주소와 S3 키는 남기지 않는다
@@ -312,6 +315,7 @@ pytest
 
 | 등급 | 조건 |
 |---|---|
+| 없음(`null`) | 등기부 항목(근저당·권리 제한·최근 이전)을 하나도 확인하지 못함 |
 | 확인 양호 | 확인한 항목이 모두 통과 |
 | 주의 | 확인한 항목의 70% 이상 통과 |
 | 확인 필요 | 70% 미만 통과, 확인한 항목이 점수 대상의 절반 미만(0개 포함), 또는 `title_restriction`·`landlord_hug_list` 미통과(강제 규칙, 끌 수 있음) |
