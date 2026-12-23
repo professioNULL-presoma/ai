@@ -29,6 +29,17 @@ _USER_CHECK_LABEL = {
     ItemId.TAX_ARREARS: "임대인 세금 체납",
     ItemId.LANDLORD_HUG_LIST: "HUG 임대인 보증사고 이력",
 }
+# true는 기준 통과 쪽으로 확인한 것, false는 확인했는데 그렇지 않은 것. 모르거나 조회하지 않았으면 null(missing)
+_USER_CHECK_EVIDENCE = {
+    ItemId.CONTRACT_PARTY: {True: "계약 상대방이 등기부 소유자와 같다고 사용자가 확인",
+                            False: "계약 상대방이 등기부 소유자와 다르다고 사용자가 표시"},
+    ItemId.DEPOSIT_ACCOUNT: {True: "보증금 입금 계좌가 소유자 명의라고 사용자가 확인",
+                             False: "보증금 입금 계좌가 소유자 명의가 아니라고 사용자가 표시"},
+    ItemId.TAX_ARREARS: {True: "임대인 세금 체납이 없다고 사용자가 확인 (납세증명서 등)",
+                         False: "임대인 세금 체납이 있다고 사용자가 표시"},
+    ItemId.LANDLORD_HUG_LIST: {True: "HUG 조회에서 임대인 보증사고 이력이 없다고 사용자가 확인",
+                               False: "HUG 조회에서 임대인 보증사고 이력이 있다고 사용자가 표시"},
+}
 _LABEL = {
     ItemId.JEONSE_RATIO: "전세가율",
     ItemId.GUARANTEE_INSURANCE: "전세보증보험 가입 가능",
@@ -46,13 +57,11 @@ def user_check_items(user_checks: dict[str, bool | None]) -> list[ItemResult]:
     items = []
     for item_id in sorted(USER_CHECK_IDS):
         value = user_checks.get(item_id)
-        label = _USER_CHECK_LABEL[item_id]
         if value is None:
             items.append(ItemResult(id=item_id, status=ItemStatus.MISSING, source=USER_CHECK_SOURCE))
         else:
-            mark = "확인함" if value else "확인하지 못함"
             items.append(ItemResult(id=item_id, status=ItemStatus.CHECKED, passed=value,
-                                    evidence=f"{label}: 사용자가 '{mark}'으로 표시", source=USER_CHECK_SOURCE))
+                                    evidence=_USER_CHECK_EVIDENCE[item_id][value], source=USER_CHECK_SOURCE))
     return items
 
 

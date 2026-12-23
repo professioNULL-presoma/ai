@@ -7,7 +7,7 @@ from engine import registry, stub
 from engine.check import run_check
 from engine.config import ScoringConfig
 from engine.schema import CheckRequest, Grade, ItemId, ItemResult, ItemStatus, assert_no_verdict
-from engine.scoring import REGISTRY_IDS, SCORED_IDS, grade, score, user_check_items
+from engine.scoring import _USER_CHECK_EVIDENCE, REGISTRY_IDS, SCORED_IDS, grade, score, user_check_items
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -139,6 +139,18 @@ def test_user_checks():
     assert items[ItemId.TAX_ARREARS].passed is False
     assert items[ItemId.DEPOSIT_ACCOUNT].status is ItemStatus.MISSING
     assert items[ItemId.LANDLORD_HUG_LIST].status is ItemStatus.MISSING
+    assert items[ItemId.CONTRACT_PARTY].evidence == "계약 상대방이 등기부 소유자와 같다고 사용자가 확인"
+    assert items[ItemId.TAX_ARREARS].evidence == "임대인 세금 체납이 있다고 사용자가 표시"
+
+
+def test_user_check_evidence_states_meaning():
+    # true = 기준 통과 쪽 확인 (HUG는 조회만 한 게 아니라 이력이 없음을 확인한 것)
+    for value in (True, False):
+        for i in user_check_items({k.value: value for k in _USER_CHECK_EVIDENCE}):
+            assert i.evidence == _USER_CHECK_EVIDENCE[i.id][value]
+            assert_no_verdict(i.evidence)
+    hug = {i.id: i for i in user_check_items({"landlord_hug_list": True})}[ItemId.LANDLORD_HUG_LIST]
+    assert hug.passed is True and "이력이 없다" in hug.evidence
 
 
 def test_config_validation():
