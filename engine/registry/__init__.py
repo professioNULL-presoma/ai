@@ -79,6 +79,20 @@ def _active(rows, cutoff):
     return sorted(active.values(), key=lambda r: r["registration_date"])
 
 
+def _same_day_claim_note(rows, contract_date):
+    # 복수권리 말소에서도 원래 순위가 가등기인 대상만 안내한다.
+    claims = {r["rank"] for r in rows if r["purpose"] == "소유권이전청구권가등기"}
+    day = contract_date.isoformat()
+    ranks = [
+        f"{target}번" for r in rows
+        if r["registration_date"] == day and r["purpose"].endswith("등기말소")
+        for target in r["targets"] if target in claims
+    ]
+    if not ranks:
+        return ""
+    return f"갑구 {', '.join(ranks)} 소유권이전청구권가등기 {day} 말소 (계약일 당일 말소라 잔금일 등기에서 다시 확인 필요)"
+
+
 def _ref(row):
     label = "지분 이전" if row.get("share_transfer") else row["purpose"]
     return f'{row["page"]}쪽 {row["rank"]}번 {label} {row["registration_date"]} {row.get("date_source", "접수")}'
@@ -178,6 +192,8 @@ def evaluate(req: CheckRequest, document: dict, *, recent_days: int | None = Non
         if review:
             review = ["별도 확인 필요 " + " / ".join(review)]
         evidence = " / ".join(limits + review) or "갑구·을구 계약일 기준 확인 대상 권리 제한 기록 없음"
+        if note := _same_day_claim_note(document["gap"], req.contract_date):
+            evidence = evidence + " / " + note if limits or review else note
         if review and not limits:
             restriction = ItemResult(id=RESTRICTION, status=ItemStatus.UNREADABLE,
                                      source=SOURCE, evidence=evidence)
