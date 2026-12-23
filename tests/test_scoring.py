@@ -139,6 +139,30 @@ def test_user_checks():
     assert items[ItemId.TAX_ARREARS].passed is False
     assert items[ItemId.DEPOSIT_ACCOUNT].status is ItemStatus.MISSING
     assert items[ItemId.LANDLORD_HUG_LIST].status is ItemStatus.MISSING
+    assert items[ItemId.CONTRACT_PARTY].evidence == "계약 상대방이 등기부 소유자와 같다고 사용자가 확인"
+    assert items[ItemId.TAX_ARREARS].evidence == "임대인 세금 체납이 있다고 사용자가 표시"
+
+
+def test_user_check_evidence_states_meaning():
+    # true = 기준 통과 쪽 확인 (HUG는 조회만 한 게 아니라 이력이 없음을 확인한 것)
+    expected = {
+        True: {"contract_party": "소유자와 같다고", "deposit_account": "소유자 명의라고",
+               "tax_arrears": "체납이 없다고", "landlord_hug_list": "이력이 없다고"},
+        False: {"contract_party": "소유자와 다르다고", "deposit_account": "소유자 명의가 아니라고",
+                "tax_arrears": "체납이 있다고", "landlord_hug_list": "이력이 있다고"},
+    }
+    for value, phrases in expected.items():
+        items = {i.id: i for i in user_check_items({k: value for k in phrases})}
+        for key, phrase in phrases.items():
+            item = items[ItemId(key)]
+            assert item.status is ItemStatus.CHECKED and item.passed is value
+            assert phrase in item.evidence and "사용자가" in item.evidence
+            assert_no_verdict(item.evidence)
+    # null과 생략은 모두 확인 못 함 (통과로 세지 않음)
+    for checks in ({"landlord_hug_list": None, "tax_arrears": None}, {}):
+        items = {i.id: i for i in user_check_items(checks)}
+        for key in ("landlord_hug_list", "tax_arrears", "contract_party", "deposit_account"):
+            assert items[ItemId(key)].status is ItemStatus.MISSING and items[ItemId(key)].passed is None
 
 
 def test_config_validation():
