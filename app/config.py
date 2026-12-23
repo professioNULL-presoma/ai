@@ -1,6 +1,8 @@
 from functools import lru_cache
 
-from pydantic import SecretStr
+from typing import Literal
+
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,14 +27,24 @@ class Settings(BaseSettings):
     max_upload_mb: int = 20
     max_pages: int = 20
 
-    # LLM (OpenAI). 연구 비교를 위해 날짜가 붙은 스냅샷으로 고정
-    openai_api_key: str = ""
-    llm_model: str = "gpt-5.5-2026-04-23"
+    # LLM (Claude)
+    anthropic_api_key: str = ""
+    # OpenAI 때 쓰던 LLM_MODEL과 이름을 나눴다. 예전 .env에 GPT 모델명이 남아 있어도 읽지 않는다
+    claude_model: str = "claude-opus-5-5"
+    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"  # 높을수록 느리고 비쌈
     # 재시도는 backend(Spring)가 맡는다. ai까지 재시도하면 시도 횟수가 곱으로 늘어남
     llm_max_retries: int = 0
     # 단계별 LLM 호출 제한 시간. 가상 계약서 2쪽 실측(조건 정리 17초, 검토 55초)의 약 3~5배
     llm_extract_timeout_sec: int = 90
     llm_review_timeout_sec: int = 180
+
+    @field_validator("claude_model")
+    @classmethod
+    def _claude_only(cls, v: str) -> str:
+        # 잘못된 모델명은 요청 때가 아니라 서버 시작 때 막는다
+        if not v.startswith("claude-"):
+            raise ValueError(f"CLAUDE_MODEL은 claude- 로 시작해야 합니다: {v}")
+        return v
 
     # 공공데이터포털 (건축HUB·실거래가)
     data_go_kr_service_key: SecretStr = SecretStr("")

@@ -43,7 +43,10 @@ def _sections(pages):
                 section = heading[1]
                 compact = compact[heading.end():]
                 line = compact
-            if not section or not compact or compact.startswith(("순위번호", "*")):
+            if not section or not compact or compact.startswith("순위번호"):
+                continue
+            # 줄바꿈 뒤 가려진 금액(***원)은 일반 각주와 구별해 판독에 남긴다.
+            if compact.startswith("*") and not re.match(r"\*+(?:만|억|천)?원", compact):
                 continue
             if section != "표제부" and heading and "기록사항없음" not in compact:
                 continue
@@ -92,6 +95,24 @@ BUILDING_NOTE = re.compile(
 )
 
 
+def _check_mortgage_target(purpose, targets, records):
+    if purpose in {"근저당권변경", "근저당권이전"}:
+        if len(targets) != 1 or records.get(targets[0], {}).get("purpose") != "근저당권설정":
+            raise ValueError("근저당권 변경·이전 대상 불명")
+
+
+def _mortgage_amount(text, *, transfer=False):
+    # 채무자만 바뀌면 금액이 없을 수 있다. 가려진 금액이나 두 번째 금액이 있으면 보류한다.
+    value = AMOUNT.search(text)
+    rest = text if value is None else text[:value.start()] + text[value.end():]
+    if re.search(r"채권최고|최고액|[\d*＊●□](?:만|억|천)?원", rest):
+        raise ValueError("채권최고액 판독 실패")
+    # 이전 행은 금액이 없어도 유효하다. 단위가 잘리거나 한글로 적힌 금액은 누락으로 보지 않는다.
+    if transfer and re.search(r"[₩￦금][\d*＊●□]|금[영일이삼사오육칠팔구십백천만억조]+원|[십백천만억조]원", rest):
+        raise ValueError("근저당 이전 금액 확인 필요")
+    return int(value[1].replace(",", "")) if value else None
+
+
 def _entries(lines, section):
     records = {}
     for rank, (page, body) in _rows(lines).items():
@@ -133,9 +154,8 @@ def _entries(lines, section):
             raise ValueError("미지원 등기 목적")
         if name == "민간임대주택등기" and section != "갑구":
             raise ValueError("민간임대주택등기 구역 불일치")
-        if name == "근저당권변경" and not cancelled_entry:
-            if len(targets) != 1 or records.get(targets[0], {}).get("purpose") != "근저당권설정":
-                raise ValueError("변경 대상 불명")
+        if not cancelled_entry:
+            _check_mortgage_target(name, targets, records)
         amount = None
         debtor_only = False
         if cancelled_entry:
@@ -148,17 +168,17 @@ def _entries(lines, section):
                     raise ValueError("말소 대상 불일치")
                 records[target]["cancelled"] = True
             name += "등기말소"
+        elif name == "근저당권이전":
+            # 이전은 금액 변경이 아니다. 표기된 금액은 기존 금액과 대조할 때만 쓴다.
+            amount = _mortgage_amount(body, transfer=True)
         elif name in ("근저당권설정", "근저당권변경"):
-            value = AMOUNT.search(body)
-            if value:
-                amount = int(value[1].replace(",", ""))
-            elif (name == "근저당권변경" and section == "을구" and "계약인수" in body
-                  and "채무자" in body and "채권최고" not in body and "최고액" not in body
-                  and rank.startswith(targets[0] + "-")):
+            amount = _mortgage_amount(body)
+            if amount is None:
+                if not (name == "근저당권변경" and section == "을구" and "계약인수" in body
+                        and "채무자" in body and rank.startswith(targets[0] + "-")):
+                    raise ValueError("채권최고액 판독 실패")
                 # 금액 변경 이력을 덮어쓰지 않는다. 계약일에 유효한 직전 금액은 엔진에서 계산한다.
                 debtor_only = True
-            else:
-                raise ValueError("채권최고액 판독 실패")
         records[rank] = dict(rank=rank, page=page, purpose=name, targets=targets,
                              registration_date=date(*map(int, receipt.groups())).isoformat(),
                              amount=amount, cancelled=False)
@@ -336,21 +356,19 @@ def _grid_entries(rows, section):
                 raise ValueError("미지원 등기 목적")
             if purpose == "민간임대주택등기" and section != "갑구":
                 raise ValueError("민간임대주택등기 구역 불일치")
-            if purpose == "근저당권변경":
-                if not targets or records.get(targets[0], {}).get("purpose") != "근저당권설정":
-                    raise ValueError("변경 대상 불명")
-            if purpose in {"근저당권설정", "근저당권변경"}:
+            _check_mortgage_target(purpose, targets, records)
+            if purpose == "근저당권이전":
+                # 표의 열 경계가 어긋나 다른 칸에 놓인 두 번째 금액도 확인한다.
+                amount = _mortgage_amount(receipt + cause + details, transfer=True)
+            elif purpose in {"근저당권설정", "근저당권변경"}:
                 if "공동담보" in details:
                     flags["joint_collateral"] = True
-                value = AMOUNT.search(details)
-                if value and details.count("채권최고액") == 1:
-                    amount = int(value[1].replace(",", ""))
-                elif (purpose == "근저당권변경" and details.startswith("채무자")
-                      and not re.search("채권최고|최고액", details)
-                      and re.fullmatch(DATE.pattern + r"(?:계약인수|확정채무의면책적인수|회사합병)", cause)):
+                amount = _mortgage_amount(details)
+                if amount is None:
+                    if not (purpose == "근저당권변경" and details.startswith("채무자")
+                            and re.fullmatch(DATE.pattern + r"(?:계약인수|확정채무의면책적인수|회사합병)", cause)):
+                        raise ValueError("채권최고액 판독 실패")
                     flags["debtor_only"] = True
-                else:
-                    raise ValueError("채권최고액 판독 실패")
             if purpose == "주택임차권":
                 value = DEPOSIT.search(details) if details.count("보증금") == 1 else None
                 flags["deposit"] = int(value[1].replace(",", "")) if value else None

@@ -14,6 +14,7 @@ from app.schemas.extract import ExtractResponse
 from app.schemas.review import RISK_ORDER, TOPIC_LABEL, Finding, ReviewLlmOutput, ReviewResponse, RiskCounts
 from app.services import evidence as ev
 from app.services.llm import Llm
+from legal import refs
 
 logger = logging.getLogger(__name__)
 
@@ -76,19 +77,37 @@ def _summary(contract: ExtractResponse | None, findings: list[Finding]) -> str:
     else:
         sentences.append("특별히 주의하거나 확인할 점은 찾지 못했어요.")
     if caution:
-        topics = list(dict.fromkeys(TOPIC_LABEL[f.topic] for f in caution))
-        sentences.append(f"특히 {', '.join(topics)} 조건은 계약 전에 꼭 확인해 보세요.")
+        # 기타(OTHER)의 라벨은 "이 조건"이라 "조건은"과 붙이면 단어가 반복된다.
+        # "생활 제한 조건"처럼 라벨이 "조건"으로 끝나도 요약에서만 한 번 뺀다
+        topics = list(dict.fromkeys(TOPIC_LABEL[f.topic].removesuffix(" 조건")
+                                    for f in caution if f.topic != "OTHER"))
+        subject = f"{', '.join(topics)} 조건은" if topics else "주의할 점은"
+        sentences.append(f"특히 {subject} 계약 전에 꼭 확인해 보세요.")
     if missing:
         sentences.append(f"계약서에 빠진 내용 {len(missing)}개도 집주인과 정해 두면 좋아요.")
     return " ".join(sentences)
 
 
+MAX_REFS = 3
+
+
+def _refs(ids: list[str], allowed: set[str]) -> dict:
+    """후보 목록에 있는 id만 조문·판례로 바꾼다. 지어낸 id는 버린다."""
+    picked = list(dict.fromkeys(i for i in ids if i in allowed))[:MAX_REFS]
+    laws = [r for r in (refs.law_ref(i) for i in picked) if r]
+    precedents = [r for r in (refs.precedent_ref(i) for i in picked) if r]
+    return {"law_refs": laws, "precedents": precedents}
+
+
 def review(
     pages: list[DocumentPage], contract: ExtractResponse | None, llm: Llm, model_name: str, timeout: float
 ) -> ReviewResponse:
+    # 참고 자료 후보: 공식 출처 코퍼스에서만 고른다 (legal/refs.py). LLM은 이 중 id만 고른다
+    allowed = refs.candidates("\n".join(p.text for p in pages))
     out, model_version = llm.parse(
         prompt.SYSTEM,
-        prompt.user_message([(p.page, p.text) for p in pages], _contract_for_prompt(contract)),
+        prompt.user_message([(p.page, p.text) for p in pages], _contract_for_prompt(contract),
+                            [(i, refs.snippet(i)) for i in allowed]),
         ReviewLlmOutput,
         timeout=timeout,
     )
@@ -120,9 +139,11 @@ def review(
             actions=[] if f.risk_level == "GOOD" else f.actions,
             evidence=evidence,
             question=question,
-            law_refs=[],
+            **_refs(f.ref_ids, set(allowed)),
         ))
 
+    if dropped_refs := sum(len([i for i in f.ref_ids if i not in allowed]) for f in out.findings):
+        logger.info("후보에 없는 참고 자료 id %d개를 버림", dropped_refs)
     if dropped_evidence:
         logger.info("원문에서 찾지 못한 근거 %d개를 버림", dropped_evidence)
 

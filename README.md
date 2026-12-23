@@ -65,6 +65,10 @@ python scripts/build_legal_corpus.py --offline  # API 중단 시 캐시로 재�
 
 - 수집 목록은 `legal/sources.py`. 판례는 대법원 민사 판례 중 참조조문이 주택임대차보호법·민법 임대차(제618~654조)·공인중개사법인 것만 넣고, 판결 전문(당사자·대리인 이름)은 담지 않는다
 - `corpus.json`의 `log`에 API 호출 수, 캐시 사용 수, 오류, 확인 못 한 자료가 남는다
+- 연결 (#11, `legal/refs.py`)
+  - `/check`: 항목마다 정해 둔 조문(`ITEM_ARTICLES`)과, 그 주제로 모은 판례 중 연결 조문을 인용한 최근 판례 2건. LLM 없음
+  - `/review`: 계약서 글자 2개 단위 검색으로 고른 후보 + 주제별 기본 조문을 프롬프트에 주고, LLM은 지적마다 후보 id만 고른다. 후보 밖 id는 서버가 버린다
+- 연결 평가: `python eval/run_legal_eval.py` (가상 특약 20문장, `eval/legal_answers.csv`). 연결률·조문 정확도·빈 목록 정답률을 낸다. 실제 LLM을 부른다
 
 ## 일정
 
@@ -173,11 +177,11 @@ pytest
 
 ### 분석 공통 (`/extract`, `/review`)
 
-- LLM: OpenAI `gpt-5.5-2026-04-23` (`.env`의 `LLM_MODEL`). 연구 비교를 위해 날짜가 붙은 스냅샷으로 고정
+- LLM: Claude `claude-opus-5-5` (`.env`의 `CLAUDE_MODEL`, 생각 깊이는 `LLM_EFFORT`, 기본 `medium`). 예전 `LLM_MODEL`은 읽지 않으니 지워도 된다. `CLAUDE_MODEL`이 `claude-`로 시작하지 않으면 서버가 시작되지 않는다. 안전 분류기가 거절하면 서버가 다른 모델로 한 번 더 시도한다
 - 입력 `pages`: `/ocr` 응답의 `pages`를 그대로 넣는다. `lines`·`width`·`height`가 있으면 원문 근거에 위치(`bbox`, 0~1 비율)가 붙고, `text`만 있어도 동작한다
 - **원문 근거 검증**: LLM이 인용한 문장을 OCR 결과에서 다시 찾아 실제 원문·페이지·위치로 바꾼다. 원문에서 찾지 못한 인용은 버린다
-- 응답 `meta`의 `model_name`, `model_version`, `prompt_version`은 DB에 그대로 저장한다 (프롬프트를 바꾸면 버전을 올림)
-- **오류**: 시간 초과 `504`, 그 밖의 LLM 호출 실패 `502` (`detail`에 사유). 계약서 내용은 로그에 남기지 않고 토큰 수·시간만 남긴다
+- 응답 `meta`의 `model_name`, `model_version`, `prompt_version`은 `/review` 결과와 함께 DB에 저장한다 (프롬프트를 바꾸면 버전을 올림). `/extract`는 `meta.extraction_version`만 저장하고 모델명·버전은 저장하지 않는다
+- **오류**: 시간 초과 `504`, 그 밖의 LLM 호출 실패·인증 정보 없음·응답 형식 오류 `502` (`detail`에 사유, 응답 원문은 넣지 않음). 계약서 내용은 로그에 남기지 않고 토큰 수·시간만 남긴다
 - **제한 시간·재시도**: 단계별 제한 시간 `/extract` 90초, `/review` 180초 (`LLM_EXTRACT_TIMEOUT_SEC`, `LLM_REVIEW_TIMEOUT_SEC`). ai는 재시도하지 않고(`LLM_MAX_RETRIES=0`) backend가 재시도를 맡는다
 - **근거 찾는 순서**: 모든 페이지에서 정확히 일치하는 문장을 먼저 찾되, 숫자 중간에서 시작하거나 끝나는 일치는 버린다. 없으면 비슷한 한 줄을 쓰는데, 인용문의 숫자와 단위(만·천·원·년·월·일 등)가 그 줄에 모두 있을 때만 인정 (예: "5만원" 인용에 "15만원"·"5천원" 줄은 안 붙음)
 - **뜻이 다른 문장은 근거가 아님**: 숫자 사이의 점은 지우지 않아 "1.5만원"≠"15만원", "2027.1.12"≠"2027.11.2". 정확히 일치해도 바로 뒤에 부정("하지 않는다", "수 없다")이 이어지면 버리고, 비슷한 줄은 부정 표현(않·없·못·아니·불가)과 당사자(임차인·임대인 등)가 같아야 인정. 띄어쓰기·천 단위 쉼표만 다른 인용은 그대로 인정
@@ -240,8 +244,8 @@ pytest
     }
   ],
   "meta": {
-    "model_name": "gpt-5.5-2026-04-23",
-    "model_version": "gpt-5.5-2026-04-23",
+    "model_name": "claude-opus-5-5",
+    "model_version": "claude-opus-5-5",
     "prompt_version": 2,
     "extraction_version": 2
   }
@@ -278,7 +282,7 @@ pytest
       "law_refs": []
     }
   ],
-  "meta": { "model_name": "gpt-5.5-2026-04-23", "model_version": "gpt-5.5-2026-04-23", "prompt_version": 4 }
+  "meta": { "model_name": "claude-opus-5-5", "model_version": "claude-opus-5-5", "prompt_version": 4 }
 }
 ```
 

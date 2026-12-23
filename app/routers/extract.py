@@ -21,7 +21,7 @@ router = APIRouter(tags=["analysis"])
 def run_extract(req: ExtractRequest) -> ExtractResponse:
     s = get_settings()
     try:
-        return extract(req.pages, get_llm(), s.llm_model, s.llm_extract_timeout_sec)
+        return extract(req.pages, get_llm(), s.claude_model, s.llm_extract_timeout_sec)
     except LlmTimeout as e:
         raise HTTPException(504, str(e)) from e
     except LlmError as e:

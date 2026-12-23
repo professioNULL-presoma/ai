@@ -5,6 +5,7 @@ import pytest
 from engine import market
 from engine.check import run_check
 from engine.schema import ItemResult, RegistryFacts
+from legal.refs import item_refs
 from tests.market_cases import inspect_case
 
 
@@ -136,7 +137,11 @@ def test_real_entrypoint_with_both_http_transports_substituted(monkeypatch):
     _, reg, _, _ = inspect_case(0)
     combined = run_check(req, registry_run=lambda _: (reg, facts))
     assert len(combined.items) == 13
-    assert [i for i in combined.items if i.id in market.ITEM_IDS] == result
+    fields = {"law_refs", "precedents"}
+    actual = [i for i in combined.items if i.id in market.ITEM_IDS]
+    assert [i.model_dump(exclude=fields) for i in actual] == [i.model_dump(exclude=fields) for i in result]
+    for item in actual:
+        assert (item.law_refs, item.precedents) == item_refs(item.id)
 
 
 def test_report_distinguishes_one_won_above_displayed_threshold():

@@ -8,6 +8,7 @@ from engine.market.ratios import RatioPolicy
 from engine.registry.building import from_snapshot, run_with_snapshot
 from engine.schema import CheckRequest, CheckResponse, ItemId, ItemResult, ItemStatus, RegistryFacts
 from engine.scoring import grade, score, user_check_items
+from legal.refs import item_refs
 
 RegistryRun = Callable[[CheckRequest], tuple[list[ItemResult], RegistryFacts]]
 MarketRun = Callable[[CheckRequest, RegistryFacts], list[ItemResult]]
@@ -20,6 +21,12 @@ BALANCE_DAY = ItemResult(
 )
 # 계약일보다 이만큼 먼저 뗀 등기부면 최신 등기부로 다시 확인하라고 안내한다.
 STALE_REGISTRY_DAYS = 30
+
+
+def _with_refs(item: ItemResult) -> ItemResult:
+    """항목마다 정해 둔 조문과 판례를 붙인다 (legal/refs.py). 통과 여부와는 상관없이 같은 근거를 보여준다."""
+    laws, precedents = item_refs(item.id)
+    return item.model_copy(update={"law_refs": laws, "precedents": item.precedents or precedents})
 
 
 def run_check(
@@ -52,7 +59,7 @@ def run_check(
             req, facts, resolution, snapshot, debt_status=debt_status, policy=policy,
             local_document=local_document is not None,
         ).items
-    items = [*reg_items, *mkt_items, *user_check_items(req.user_checks), BALANCE_DAY]
+    items = [_with_refs(i) for i in (*reg_items, *mkt_items, *user_check_items(req.user_checks), BALANCE_DAY)]
     s = score(items)
     g, notice = grade(items, s, cfg)
     viewed = facts.viewed_on
