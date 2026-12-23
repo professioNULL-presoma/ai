@@ -13,16 +13,7 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             scripts/check-attribution.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
           else
-            before="${{ github.event.before }}"
-            sha="${{ github.sha }}"
-            if [ -n "$before" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
-              scripts/check-attribution.sh "$before..$sha"
-            elif git rev-parse -q --verify origin/dev >/dev/null; then
-              # 새 브랜치 첫 push거나 force push라 이전 커밋이 없다: 브랜치 고유 커밋만 본다
-              scripts/check-attribution.sh "origin/dev..$sha"
-            else
-              scripts/check-attribution.sh -1 "$sha"
-            fi
+            scripts/check-attribution-push.sh "${{ github.event.before }}" "${{ github.sha }}"
           fi
   test:
     runs-on: ubuntu-latest
