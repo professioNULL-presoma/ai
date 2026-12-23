@@ -18,6 +18,37 @@ class RegistryChecks(unittest.TestCase):
         doc = parse_pages([BASE + gap + "\n【을구】\n" + eul])
         return registry.evaluate(self.req, doc, **kwargs)
 
+    def test_masked_text_claim_as_of_contract(self):
+        claim = "3 소유권이전청구권가등기 2026년12월20일"
+        for ending, passed in (
+            ("", False),
+            ("\n4 3번소유권이전청구권가등기말소 2026년12월20일", True),
+            ("\n4 3번가등기말소 2026년12월21일", False),
+            ("\n4 3번가등기말소 2026년12월20일", True),
+        ):
+            with self.subTest(ending=ending):
+                items, facts = self.check(claim + ending)
+                restriction = next(i for i in items if i.id == "title_restriction")
+                self.assertIs(restriction.passed, passed)
+                self.assertEqual(facts.last_transfer_date, date(2019, 5, 14))
+                if not passed:
+                    self.assertIn("3번 소유권이전청구권가등기", restriction.evidence)
+
+    def test_later_claim_does_not_restrict(self):
+        items, _ = self.check("3 소유권이전청구권가등기 2026년12월21일")
+        self.assertIs(next(i for i in items if i.id == "title_restriction").passed, True)
+
+    def test_invalid_claim_is_not_silently_cancelled(self):
+        claim = "3 소유권이전청구권가등기 2025년1월1일"
+        for row in ("4 2번가등기말소", "4 9번가등기말소", "4 3번소유권이전말소",
+                    "4 3번가등기말소회복", "4 3번소유권이전청구권가등기일부말소"):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                self.check(claim + "\n" + row + " 2026년1월1일")
+        with self.assertRaises(ValueError):
+            self.check(claim + "\n4 3번가등기말소 2024년1월1일")
+        with self.assertRaises(ValueError):
+            self.check(eul=claim)
+
     def test_fixture_outputs(self):
         for case in SECTIONS:
             with self.subTest(case=case):
