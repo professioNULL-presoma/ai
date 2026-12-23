@@ -5,7 +5,7 @@
 로컬 모드 (기본): 앱을 프로세스 안에서 띄우고 S3 대신 정답셋의 등기부 PDF를 읽는다.
     python scripts/integration_check.py                       # 개발용 피해·정상 각 5건
     python scripts/integration_check.py --limit 0             # 개발용 전체
-    python scripts/integration_check.py --require-market      # 마지막 단계의 시세 4항목(안내 포함)이 모두 미확인이면 실패
+    python scripts/integration_check.py --require-market      # 마지막 단계에서 점수 대상 시세 항목을 확인한 사례가 없으면 실패
 
 HTTP 모드: 실행 중인 서버에 보낸다. --s3-key를 주면 그 등기부로 2단계도 확인한다.
     python scripts/integration_check.py --base-url http://localhost:8000 \\
@@ -296,6 +296,10 @@ def report(results: list[dict], log_problems: list[str], *, require_market: bool
             failures.append(msg)
         else:
             lines.append(f"경고: {msg}")
+    elif require_market and total and not any(
+            _checked_market_ids(r["stages"][-1].response) & set(SCORED_MARKET_IDS) for r in results):
+        # 최우선변제 안내는 보증금만으로 나오므로 시세 조회가 됐다는 증거가 아니다
+        failures.append("점수 대상 시세 항목(전세가율·보증보험·선순위)을 확인한 사례가 없음")
     if notes:
         lines.append(f"참고 {len(notes)}건 (실패 아님)")
         if not summary_only:
@@ -325,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--split", default="개발", help="정답셋 split. 빈 문자열이면 전체")
     ap.add_argument("--limit", type=int, default=5, help="구분(피해·정상)별 사례 수. 0이면 전체")
     ap.add_argument("--market-summary", action="store_true", help="로컬 사례 식별자 없이 시세와 조회 이벤트 집계만 표시")
-    ap.add_argument("--require-market", action="store_true", help="마지막 단계의 시세 4항목(안내 포함)이 모두 미확인이면 실패")
+    ap.add_argument("--require-market", action="store_true", help="마지막 단계에서 점수 대상 시세 항목(최우선변제 안내 제외)을 확인한 사례가 없으면 실패")
     ap.add_argument("--out", type=Path, help="응답 전체를 저장할 JSON 경로 (주소 포함, 커밋 금지)")
     ap.add_argument("--base-url", help="HTTP 모드: 서버 주소")
     ap.add_argument("--address")
