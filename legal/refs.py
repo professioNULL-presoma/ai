@@ -28,7 +28,8 @@ _M = "law:민법:"
 # 조문 제목은 corpus.json(현행 본문)에서 확인했다. 자료가 없는 기준(집사 기준·HUG 기준)은 비워 둔다
 ITEM_ARTICLES: dict[ItemId, list[str]] = {
     ItemId.PRIOR_MORTGAGE: [_H + "제3조의2", _M + "제356조"],  # 보증금의 회수(우선변제), 저당권의 내용
-    ItemId.TITLE_RESTRICTION: [_H + "제3조의3"],  # 임차권등기명령
+    # 권리 제한(가압류·가처분·신탁·경매 등)은 한 조문으로 설명되지 않아 비워 둔다. 3조의3은 임차권등기에만 맞음
+    ItemId.TITLE_RESTRICTION: [],
     ItemId.RECENT_TRANSFER: [_H + "제3조"],  # 대항력 등 (양수인의 임대인 지위 승계)
     ItemId.SENIOR_DEBT_RATIO: [_H + "제3조의2"],
     ItemId.PRIORITY_REPAYMENT: [_H + "제8조", _D + "제10조", _D + "제11조"],  # 최우선변제
@@ -40,7 +41,6 @@ ITEM_ARTICLES: dict[ItemId, list[str]] = {
 # 항목별 판례: legal/sources.py에서 그 주제로 모은 판례 중 위 조문을 인용한 것을 먼저 고른다
 ITEM_PREC_QUERIES: dict[ItemId, str] = {
     ItemId.PRIOR_MORTGAGE: "임차인 우선변제권 확정일자",
-    ItemId.TITLE_RESTRICTION: "임차권등기명령",
     ItemId.RECENT_TRANSFER: "임차주택 양수인 임대인 지위 승계",
     ItemId.SENIOR_DEBT_RATIO: "다가구주택 선순위 임차인 보증금",
     ItemId.PRIORITY_REPAYMENT: "소액임차인 최우선변제",
@@ -55,7 +55,7 @@ TOPIC_ARTICLES: dict[str, list[str]] = {
     "MAINTENANCE_FEE": [],  # 관리비를 직접 정한 조문은 코퍼스에 없다 (공동주택관리법은 원룸에 맞지 않음)
     "RENT": [_H + "제7조", _H + "제7조의2", _M + "제640조", _D + "제8조", _D + "제9조"],
     "LEASE_TERM": [_H + "제4조", _H + "제6조", _H + "제6조의2", _H + "제6조의3"],
-    "EARLY_TERMINATION": [_M + "제398조", _H + "제6조의2", _M + "제635조"],
+    "EARLY_TERMINATION": [_M + "제398조", _M + "제565조", _H + "제6조의2", _M + "제635조"],
     "RESTORATION": [_M + "제615조", _M + "제654조", _M + "제626조"],
     "REPAIR": [_M + "제623조", _M + "제626조", _M + "제627조"],
     "BROKERAGE_FEE": ["law:공인중개사법:제32조", "law:공인중개사법:제33조"],
