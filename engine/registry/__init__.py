@@ -74,6 +74,13 @@ def _active(rows, cutoff):
             target, = row["targets"]
             if active.get(target, {}).get("purpose") != "근저당권설정":
                 raise ValueError("근저당 변경·이전 원설정 확인 필요")
+            if row["purpose"] == "근저당권이전" and row.get("amount") is not None:
+                # 이전 접수일에 유효한 마지막 금액 변경만 대조한다. 채무자 변경은 건너뛴다.
+                current = next((r["amount"] for r in reversed(active.values())
+                                if r["purpose"] == "근저당권변경" and r["targets"] == [target]
+                                and r["amount"] is not None), active[target]["amount"])
+                if row["amount"] != current:
+                    raise ValueError("근저당 이전 채권최고액 불일치")
         if row["purpose"].endswith("등기말소"):
             if not row["targets"]:
                 raise ValueError("말소 대상 없음")

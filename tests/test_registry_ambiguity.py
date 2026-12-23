@@ -82,6 +82,59 @@ class RegistryAmbiguity(unittest.TestCase):
                 self.assertEqual(items[0].status, "checked")
                 self.assertEqual(facts.senior_debt_total, total)
 
+    def test_transfer_rejects_ambiguous_amounts_in_text_and_tables(self):
+        for detail in (
+            "채권최고액 금80,000원 채권최고액 금90,000원",
+            "채권최고액 금100,000원 금100,000원",
+            "채권최고액 금***원",
+            "채권최고액 금100,000원 금***원",
+        ):
+            with self.subTest(source="pdf", detail=detail):
+                self.assert_unreadable(read_sample(LOAN + "\n" + TRANSFER + " " + detail))
+            with self.subTest(source="grid", detail=detail), self.assertRaises(ValueError):
+                parse_grid(GRID_LOAN, ["1-1", "1번근저당권이전", DAY, "", detail])
+        for receipt, cause in ((DAY, "채권최고액 금90,000원"), (DAY + "금90,000원", "")):
+            with self.subTest(receipt=receipt, cause=cause), self.assertRaises(ValueError):
+                parse_grid(GRID_LOAN, ["1-1", "1번근저당권이전", receipt, cause, "채권최고액 금100,000원"])
+
+    def test_transfer_rejects_split_or_incomplete_second_amount(self):
+        for first, rest in (("금90,000", "원"), ("금***", "원"), ("금90,000", ""),
+                            ("₩90,000", ""), ("금일십만원", "")):
+            with self.subTest(first=first, rest=rest), self.assertRaises(ValueError):
+                parse_grid(GRID_LOAN, ["1-1", "1번근저당권이전", DAY, first, rest + "채권최고액 금100,000원"])
+        base = LOAN + "\n" + TRANSFER + " 채권최고액 금120,000,000원"
+        for extra in (" 금\n***원", " 금일십만원", " 금90,000", " ₩90,000"):
+            with self.subTest(extra=extra):
+                self.assert_unreadable(read_sample(base + extra))
+        items, facts = registry.evaluate(self.req, read_sample(base + "\n* 참고 사항"))
+        self.assertEqual(items[0].status, "checked")
+        self.assertEqual(facts.senior_debt_total, 120_000_000)
+
+    def test_transfer_checks_the_effective_amount_without_changing_it(self):
+        changed = LOAN + "\n" + CHANGE
+        moved = "1-2 1번근저당권이전 2025년1월2일"
+        for detail in ("", " 채권최고액 금80,000,000원"):
+            for ending, expected in (
+                ("", 80_000_000),
+                ("\n2 1-2번근저당권이전등기말소 2025년2월1일", 80_000_000),
+                ("\n" + CANCEL, 0),
+            ):
+                with self.subTest(detail=detail, ending=ending):
+                    doc = read_sample(changed + "\n" + moved + detail + ending)
+                    items, facts = registry.evaluate(self.req, doc)
+                    self.assertEqual(items[0].status, "checked")
+                    self.assertEqual(facts.senior_debt_total, expected)
+                    self.assertIs(items[0].passed, expected == 0)
+        self.assert_unreadable(read_sample(changed + "\n" + moved + " 채권최고액 금120,000,000원"))
+
+    def test_grid_transfer_does_not_set_a_new_limit(self):
+        transfer = ["1-1", "1번근저당권이전", "2021년1월1일", ""]
+        valid = [*transfer, "채권최고액 금100,000원"]
+        items, facts = registry.evaluate(self.req, parse_grid(GRID_LOAN, valid))
+        self.assertEqual(facts.senior_debt_total, 100_000)
+        self.assertIs(items[0].passed, False)
+        self.assert_unreadable(parse_grid(GRID_LOAN, [*transfer, "채권최고액 금70,000원"]))
+
     def test_preserve_confirmed_totals_and_cancellation(self):
         for eul, total in (
             ("기록사항 없음", 0), (LOAN + "\n" + TRANSFER, 120_000_000),
