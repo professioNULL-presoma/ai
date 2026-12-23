@@ -1,3 +1,4 @@
+import csv
 import importlib.util
 import json
 import sys
@@ -138,3 +139,39 @@ def test_market_coverage_counts_cases_per_stage_not_passes(client):
     assert "시세 항목을 하나라도 확인한 사례: 1/2" in text
     assert "1단계 점수 대상 시세 1개 이상 확인 2/2 (전세가율 2, 보증보험 2, 선순위 0)" in text
     assert "2단계 점수 대상 시세 1개 이상 확인 0/1" in text
+
+
+@pytest.mark.parametrize("raw,expected", [("", None), ("미확인", None), ("0", 0), ("5000000", 5000000)])
+def test_csv_deposits_reach_check_only_when_known(tmp_path, raw, expected):
+    row = load("02_senior_mortgage")
+    answers = tmp_path / "input.csv"
+    (tmp_path / "registry.pdf").write_bytes(pdf(LOAN))
+    with answers.open("w", encoding="utf8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["case_id", "label", "split", "registry_pdf", "address", "deposit", "contract_date",
+                         "other_deposits"])
+        writer.writerow(["X", "가상", "개발", "registry.pdf", row["address"], row["deposit"], "2026-12-18", raw])
+    results, problems = ic.run_local(answers, split="개발", limit=0)
+    assert not problems
+    first, second = [next(i for i in stage.response["items"] if i["id"] == "senior_debt_ratio")
+                     for stage in results[0]["stages"]]
+    assert first["passed"] is first["value"] is None
+    if expected is None:
+        assert second["passed"] is second["value"] is None
+    else:
+        assert second["value"] == pytest.approx((row["deposit"] + 120_000_000 + expected) / 130_000_000)
+
+
+@pytest.mark.parametrize("header,value", [
+    ("other_deposits", "50,000,000"), ("other_deposits,other_deposits", "50000000,0"),
+    ("other_deposits,registry_pdf", "50000000"),
+])
+def test_misaligned_amount_is_rejected_before_either_run(tmp_path, header, value):
+    from eval.run_eval import run
+
+    answers = tmp_path / "input.csv"
+    answers.write_text(f"case_id,{header}\nX,{value}\n", encoding="utf8")
+    with pytest.raises(ValueError, match="정답 CSV"):
+        ic.run_local(answers, split=None, limit=0)
+    with pytest.raises(ValueError, match="정답 CSV"):
+        run(answers)

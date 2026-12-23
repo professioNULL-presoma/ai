@@ -84,7 +84,20 @@ def _bool(text: str) -> bool | None:
     return None
 
 
-def _other_deposits(raw: str | int | None) -> int | None:
+def read_answers(answers: Path) -> list[dict[str, str]]:
+    # 중복 열은 앞의 금액을 덮어쓰고, 따옴표 없는 천 단위 쉼표는 금액을 여러 열로 나눈다.
+    with answers.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source, strict=True)
+        fields = reader.fieldnames or []
+        if len(set(fields)) != len(fields) or any(not k or k != k.strip() for k in fields):
+            raise ValueError("정답 CSV에 중복되거나 잘못된 열 이름이 있습니다.")
+        rows = list(reader)
+    if any(None in row or None in row.values() for row in rows):
+        raise ValueError("정답 CSV의 열 개수가 맞지 않습니다. 금액은 쉼표 없이 입력해 주세요.")
+    return sorted(rows, key=lambda r: r["case_id"])
+
+
+def parse_other_deposits(raw: str | int | None) -> int | None:
     if raw is None or (isinstance(raw, str) and raw.strip().lower() in {"", "null", "미정", "미확인"}):
         return None
     if type(raw) is int and raw >= 0:
@@ -108,7 +121,7 @@ def build_request(row: dict) -> CheckRequest:
         }
     data["user_checks"] = {}
     if "other_deposits" in row:
-        data["other_deposits"] = _other_deposits(row["other_deposits"])
+        data["other_deposits"] = parse_other_deposits(row["other_deposits"])
     return CheckRequest.model_validate(data)
 
 
@@ -263,7 +276,7 @@ def run(answers: Path, *, split: str | None = None, cfg: ScoringConfig = DEFAULT
     if review_ratios and max_months is None:
         raise ValueError("시세 조회를 선택한 경우에만 검토 기준을 적용합니다.")
     policy = RatioPolicy.review() if review_ratios else RatioPolicy()
-    rows = sorted(csv.DictReader(answers.open(encoding="utf-8-sig")), key=lambda r: r["case_id"])
+    rows = read_answers(answers)
     if split:
         rows = [r for r in rows if r.get("split") == split]
     pairs = [evaluate_case(r, answers.parent, cfg, max_months=max_months, policy=policy) for r in rows]

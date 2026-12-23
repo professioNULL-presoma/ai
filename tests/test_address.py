@@ -147,6 +147,82 @@ def test_ambiguous_jibun_is_not_selected_by_building_name():
     assert result.reason == "multiple" and result.address is None
 
 
+@pytest.mark.parametrize("base, name, suffix", [
+    (ROAD, "샘플빌2차", " [가상동 42-3]"),
+    (LOT, "샘플빌 2단지", "[가상동 42-3번지]"),
+    (ROAD, "샘플빌101", ""),
+    (ROAD, "2차샘플빌", " [가상동 42-3]"),
+    (ROAD, "샘플빌", ""),
+])
+def test_lot_note_and_numbered_building_stay_local(base, name, suffix, caplog):
+    caplog.set_level("INFO", logger=address.__name__)
+    raw = f"{base} {name} 제101동 제3층 제0301호{suffix}"
+    queries = []
+    result = address.resolve(raw, fetch=lambda q: queries.append(q) or payload([dict(ROW, bdNm=name)]))
+    assert queries == [base] and result.status == "checked"
+    assert (result.address.requested_building, result.address.dong) == (name, "101")
+    assert address.local_unit(raw) == ("3", "0301")
+    assert not any(part in caplog.text + repr(result) for part in (base, name, "0301", "42-3"))
+
+
+def test_lot_note_without_unit_checks_mountain_and_legal_area():
+    row = dict(ROW, emdNm="가상로1가", jibunAddr="부산광역시 가상구 가상로1가 산 42", mtYn="1", lnbrSlno="0")
+    raw = ROAD + " [가상로 1가 산42]"
+    assert address.resolve(raw, fetch=lambda _: payload([row])).status == "checked"
+    assert address.resolve(raw.replace("산42", "42"), fetch=lambda _: payload([row])).reason == "mismatch"
+
+
+@pytest.mark.parametrize("suffix", [
+    " [다른동 42-3]", " [가상동 41-3]", " [가상동 42-4]", " [가상동 42]", " [가상동 산42-3]",
+    " (다른동, 샘플빌) [가상동 42-3]",
+])
+def test_other_lot_never_confirms_a_single_candidate(suffix):
+    result = address.resolve(ROAD + " 301호" + suffix, fetch=lambda _: payload())
+    assert result.reason == "mismatch" and result.address is None
+
+
+@pytest.mark.parametrize("name", ["샘플빌", "샘플빌3차", ""])
+def test_numbered_building_must_be_confirmed(name):
+    result = address.resolve(ROAD + " 샘플빌2차 301호 [가상동 42-3]", fetch=lambda _: payload([dict(ROW, bdNm=name)]))
+    assert result.reason == "mismatch" and result.address is None
+
+
+@pytest.mark.parametrize("tail", [
+    "301호 [가상동 42-3] [가상동 42-3]", "301호 [가상동 42-3 외 1필지]", "301호 [가상동 42-3",
+    "301호 [가상동]", "제동 제3층 제301호", "샘플빌 101 301호", "샘플빌 101동 102동 301호", "제301호 제302호",
+    "A101 301호", "샘플빌2차 301호 [가상동 42-3] 302호",
+])
+def test_malformed_note_and_ambiguous_unit_never_sent_or_logged(tail, caplog):
+    caplog.set_level("INFO", logger=address.__name__)
+    raw = ROAD + " " + tail
+    assert address.local_unit(raw) is None
+    assert address.resolve(raw, fetch=lambda _: pytest.fail("외부 검색 금지")).reason == "invalid_input"
+    assert caplog.messages == ["market api=juso outcome=invalid_input"]
+
+
+def test_matching_lot_note_preserves_market_results():
+    from tests.market_cases import inspect_case
+
+    req, reg, facts, original = inspect_case(0)
+    req = req.model_copy(update={"address": ROAD + " 제301호 [가상동 101]"})
+    *_, report = inspect_case(0, request=req, registry_result=(reg, facts))
+    assert report.address_reason == "unique" and report.items == original.items
+
+
+@pytest.mark.parametrize("suffix, mode, reason", [
+    ("[가상동 102]", "normal", "mismatch"), ("[가상동 101]", "ambiguous", "multiple"),
+    ("[가상동 101]", "no_result", "no_result"), ("[가상동 101]", "timeout", "unavailable"),
+])
+def test_lot_note_never_bypasses_market_uncertainty(suffix, mode, reason):
+    from tests.market_cases import inspect_case
+
+    req, reg, facts, _ = inspect_case(0)
+    req = req.model_copy(update={"address": ROAD + " 제301호 " + suffix})
+    *_, report = inspect_case(0, mode, request=req, registry_result=(reg, facts))
+    assert report.address_reason == reason
+    assert all(i.status == "missing" and i.passed is i.value is None for i in report.items)
+
+
 @pytest.mark.parametrize("change", [
     {"jibunAddr": "부산광역시 다른구 가상동 42-3"},
     {"jibunAddr": "부산광역시 가상구 다른가상동 42-3"},

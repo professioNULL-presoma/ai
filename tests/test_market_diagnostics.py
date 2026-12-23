@@ -15,7 +15,7 @@ from scripts import integration_check as ic
 from tests.market_cases import market_inputs
 from tests.registry_demo import LOAN
 from tests.test_check_pdf import pdf
-from tests.test_public_data import ADDRESS, DAY, SALE, UNIT, xml
+from tests.test_public_data import ADDRESS, DAY, PRICE, SALE, UNIT, xml
 from tests.test_service_market import REQ
 
 
@@ -94,14 +94,15 @@ def test_service_error_does_not_reveal_response(caplog, header, reason):
     assert "private-marker" not in caplog.text and "no_rows" not in caplog.text
 
 
-def test_summary_cli_separates_pages_and_matches_and_hides_identifiers(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("empty", [True, False])
+def test_summary_cli_separates_pages_and_matches_and_hides_identifiers(monkeypatch, tmp_path, capsys, empty):
     (tmp_path / "registry.pdf").write_bytes(pdf(LOAN))
     answers = tmp_path / "input.csv"
     with answers.open("w", encoding="utf8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["case_id", "label", "split", "registry_pdf", "address",
                          "deposit", "monthly_rent", "contract_date"])
-        writer.writerow(["X_PRIVATE", "가상표식", "개발", "registry.pdf", REQ.address,
+        writer.writerow(["X_PRIVATE", "가상표식", "개발", "registry.pdf", REQ.address + " [가상동 101]",
                          REQ.deposit, 0, REQ.contract_date])
     monkeypatch.setattr(market, "resolve", market_inputs(0)["resolve_address"])
     monkeypatch.setenv("DATA_GO_KR_SERVICE_KEY", "private-marker")
@@ -111,7 +112,8 @@ def test_summary_cli_separates_pages_and_matches_and_hides_identifiers(monkeypat
             unit = dict(UNIT, dongNm="", bun="101", ji="0", mainPurpsCdNm="다세대주택")
             return BytesIO(xml(unit))
         if "getBrHsprcInfo" in url:
-            return BytesIO(xml())
+            previous = dict(PRICE, bun="101", ji="0", stdDay="20250101")
+            return BytesIO(xml() if empty else xml(previous))
         assert "getRTMSDataSvcRHTrade2" in url
         raise HTTPError(url, 403, "private-marker", {}, None)
 
@@ -121,8 +123,13 @@ def test_summary_cli_separates_pages_and_matches_and_hides_identifiers(monkeypat
     ic.main(["--answers", str(answers), "--limit", "0", "--market-summary"])
     assert before == (logger.level, logger.propagate, logger.handlers)
     output = capsys.readouterr().out
-    for event in ["received", "no_rows", "no_match"]:
-        assert f"getBrHsprcInfo {event} 2회" in output
+    assert "juso unique 2회" in output and "[가상동 101]" not in output
+    assert "getBrHsprcInfo received 2회" in output
+    if empty:
+        assert "getBrHsprcInfo no_rows 2회" in output and "getBrHsprcInfo no_match" not in output
+    else:
+        assert "getBrHsprcInfo no_match reason=year_mismatch 2회" in output
+        assert "getBrHsprcInfo no_rows" not in output
     assert "getRTMSDataSvcRHTrade2 http_403 2회" in output
     assert "1단계 점수 대상 시세 1개 이상 확인 0/1" in output
     assert "2단계 점수 대상 시세 1개 이상 확인 0/1" in output
@@ -147,16 +154,33 @@ def test_missing_optional_house_type_is_neither_a_match_nor_a_confirmed_zero(cap
     assert caplog.messages.count("market api=getRTMSDataSvcRHTrade2 outcome=unconfirmed_house_type") == 1
 
 
+def test_invalid_address_summary_excludes_input(caplog):
+    from engine.market import address
+
+    caplog.set_level("INFO", logger=address.__name__)
+    raw = REQ.address + " [private-marker]"
+    result = address.resolve(raw, fetch=lambda _: pytest.fail("잘못된 주소 외부 전송"))
+    assert result.reason == "invalid_input" and "private-marker" not in caplog.text
+    summary = ic._MarketSummary()
+    for record in caplog.records:
+        summary.emit(record)
+    assert list(summary.render())[1:] == ["juso invalid_input 1회"]
+
+
 def test_only_known_events_can_appear_in_summary():
     summary = ic._MarketSummary()
     for line in ("market api=juso elapsed_ms=10 outcome=http_429",
                  "market api=getBrExposPubuseAreaInfo outcome=no_unique_unit reason=duplicate_unit",
                  "market api=getRTMSDataSvcRHTrade2 outcome=service_error reason=30",
+                 "market api=getBrHsprcInfo outcome=no_match reason=year_mismatch",
+                 "market api=getBrHsprcInfo outcome=no_match reason=unit_id_mismatch",
+                 "market api=getBrHsprcInfo outcome=invalid_response reason=invalid_price",
+                 "market api=getBrHsprcInfo outcome=no_match reason=year_mismatch private-marker",
                  "market api=private-marker outcome=received",
                  "market api=juso outcome=http_",
                  "market api=juso outcome=received reason=private-marker"):
         summary.emit(logging.makeLogRecord({"msg": line}))
-    assert sum(summary.counts.values()) == 3
+    assert sum(summary.counts.values()) == 6
     assert "private-marker" not in " ".join(summary.render())
 
 

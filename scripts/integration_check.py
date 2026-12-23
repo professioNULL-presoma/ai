@@ -18,7 +18,6 @@ HTTP 모드: 실행 중인 서버에 보낸다. --s3-key를 주면 그 등기부
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import logging
 import re
@@ -35,6 +34,7 @@ sys.path.insert(0, str(ROOT))
 from engine import market, registry  # noqa: E402
 from engine.schema import CheckResponse, ItemId, ItemStatus  # noqa: E402
 from engine.scoring import REGISTRY_IDS, SCORED_IDS, assert_no_verdict  # noqa: E402
+from eval.run_eval import parse_other_deposits, read_answers  # noqa: E402
 
 DEFAULT_ANSWERS = ROOT / "eval" / "private" / "answers.csv"
 LOCAL_PREFIX = "local:"
@@ -127,12 +127,13 @@ class _MarketSummary(logging.Handler):
         r"getRTMSDataSvc(?:AptTradeDev|RHTrade2|OffiTrade|SHTrade)|trade)"
         r"(?: elapsed_ms=[0-9]+)? outcome=(http_[1-5][0-9]{2}|received|no_key|no_result|"
         r"empty_response|network_error|timeout|budget_exhausted|multiple|mismatch|unique|"
-        r"invalid_response|no_rows|no_match|no_building_name|no_unique_unit|no_unique_title|"
+        r"invalid_input|invalid_response|no_rows|no_match|no_building_name|no_unique_unit|no_unique_title|"
         r"unsupported_use|unconfirmed_house_type|service_error|ambiguous_names|"
         r"confirmed_zero_trades|unavailable)"
         r"(?: reason=([0-9]{2}|unknown|lot_mismatch|ineligible_unit|dong_mismatch|ho_mismatch|"
         r"duplicate_unit|ambiguous_dong|unverified_dong|building_mismatch|requested_building_mismatch|"
-        r"floor_mismatch|road_mismatch|missing_unit_id|invalid_area))?"
+        r"floor_mismatch|road_mismatch|missing_unit_id|invalid_area|wrong_register|unit_id_mismatch|"
+        r"unit_label_mismatch|missing_price_fields|year_mismatch|future_date|ambiguous_price|invalid_price))?"
     )
 
     def __init__(self):
@@ -200,7 +201,7 @@ def run_local(answers: Path, *, split: str | None, limit: int) -> tuple[list[dic
     from app.main import app
     from app.registry import read_document
 
-    rows = sorted(csv.DictReader(answers.open(encoding="utf-8-sig")), key=lambda r: r["case_id"])
+    rows = read_answers(answers)
     rows = [r for r in rows if not r.get("fixture") and (not split or r.get("split") == split)]
     rows = _pick(rows, limit)
     base = answers.parent
@@ -224,8 +225,10 @@ def run_local(answers: Path, *, split: str | None, limit: int) -> tuple[list[dic
     try:
         client = TestClient(app)
         for r in rows:
-            s1 = _post(client, _payload(r, s3_key=None), stage=1)
-            s2 = _post(client, _payload(r, s3_key=LOCAL_PREFIX + r["case_id"]), stage=2)
+            amount = parse_other_deposits(r.get("other_deposits"))
+            s1 = _post(client, _payload(r, s3_key=None, other_deposits=amount), stage=1)
+            key = LOCAL_PREFIX + r["case_id"]
+            s2 = _post(client, _payload(r, s3_key=key, other_deposits=amount), stage=2)
             results.append({"case_id": r["case_id"], "label": r["label"],
                             "address": r["address"], "stages": [s1, s2]})
     finally:

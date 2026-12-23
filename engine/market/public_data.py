@@ -306,38 +306,69 @@ def _positive(value: str) -> int:
     return amount
 
 
+def _hub_date(value: str) -> date:
+    # ISO 주차 형식은 건축HUB의 연월일로 해석하지 않는다.
+    if not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError
+    return date.fromisoformat(value)
+
+
+def _no_price(result: Snapshot, reason: str) -> Snapshot:
+    _LOG.info("market api=getBrHsprcInfo outcome=no_match reason=%s", reason)
+    return result
+
+
 def _public(rows: Iterable[_Row], lot: _Row, unit: _Row, day: date, result: Snapshot,
             name: str, road: str) -> Snapshot:
     prices = set()
+    rejected = set()
     for row in rows:
-        if not _same_lot(row, lot) or row.get("regstrKindCd") != "4":
+        if not _same_lot(row, lot):
+            rejected.add("lot_mismatch")
+            continue
+        if row.get("regstrKindCd") != "4":
+            rejected.add("wrong_register")
             continue
         if row.get("mgmBldrgstPk") != unit["mgmBldrgstPk"]:
+            rejected.add("unit_id_mismatch")
             continue
-        if not _name_matches(row, name):
-            return result
-        if any(row.get(k) and _label(row[k], s) != _label(unit.get(k, ""), s)
-               for k, s in (("dongNm", "동"), ("hoNm", "호"))):
-            continue
-        if not row.get("stdDay") or not row.get("hsprc"):
-            continue
-        standard = date.fromisoformat(row["stdDay"])
-        if standard.year != day.year or standard > day:
-            continue
-        if row.get("crtnDay") and date.fromisoformat(row["crtnDay"]) > day:
-            continue
-        # 대장 식별자가 같아도 공시 행 자체의 도로명이 다르면 가격을 적용하지 않는다.
-        price_road = _road(row.get("newPlatPlc", ""))
-        if road and price_road and road != price_road:
-            return result
-        # NUMBER(30,9)의 0 소수부만 제거한다. 원 미만이 있으면 반올림하지 않는다.
-        price = re.sub(r"\.0{1,9}$", "", row["hsprc"])
-        prices.add((standard, _positive(price)))
+        try:
+            standard = _hub_date(row["stdDay"]) if row.get("stdDay") else None
+            if standard and standard.year != day.year:
+                rejected.add("year_mismatch")
+                continue
+            if (standard and standard > day) or (row.get("crtnDay") and _hub_date(row["crtnDay"]) > day):
+                rejected.add("future_date")
+                continue
+            # 이전 연도의 옛 건물명으로 올해 가격을 기각하지 않는다.
+            if not _name_matches(row, name):
+                return _no_price(result, "building_mismatch")
+            if any(row.get(k) and _label(row[k], s) != _label(unit.get(k, ""), s)
+                   for k, s in (("dongNm", "동"), ("hoNm", "호"))):
+                rejected.add("unit_label_mismatch")
+                continue
+            if standard is None or not row.get("hsprc"):
+                rejected.add("missing_price_fields")
+                continue
+            price_road = _road(row.get("newPlatPlc", ""))
+            if road and price_road and road != price_road:
+                return _no_price(result, "road_mismatch")
+            # NUMBER(30,9)의 0 소수부만 제거한다. 원 미만이 있으면 반올림하지 않는다.
+            price = re.sub(r"\.0{1,9}$", "", row["hsprc"])
+            prices.add((standard, _positive(price)))
+        except ValueError:
+            _LOG.info("market api=getBrHsprcInfo outcome=invalid_response reason=invalid_price")
+            raise
     if not prices:
-        return result
+        # 여러 페이지에 걸쳐 가장 멀리 대조한 단계 한 개만 기록한다.
+        for reason in ("missing_price_fields", "unit_label_mismatch", "future_date", "year_mismatch",
+                       "unit_id_mismatch", "wrong_register", "lot_mismatch"):
+            if reason in rejected:
+                return _no_price(result, reason)
+        return result  # 정상 0행은 _read_pages가 no_rows를 기록했다.
     latest, won = max(prices)
     if sum(d == latest for d, _ in prices) != 1:
-        return result
+        return _no_price(result, "ambiguous_price")
     return replace(result, public_price=won, public_date=latest, public_status="checked")
 
 
@@ -356,12 +387,8 @@ def _single_title(rows: Iterable[_Row], lot: _Row, unit: _Row, road: str, day: d
             or title.get("regstrGbCd") != "2" or not road or _road(title.get("newPlatPlc", "")) != road
             or _label(title.get("dongNm", ""), "동") != _label(unit.get("dongNm", ""), "동")):
         return None
-    if title.get("useAprDay"):
-        # ISO 주차 형식은 승인일로 해석하지 않는다.
-        if not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", title["useAprDay"]):
-            raise ValueError
-        if date.fromisoformat(title["useAprDay"]) > day:
-            return None
+    if title.get("useAprDay") and _hub_date(title["useAprDay"]) > day:
+        return None
     return title
 
 
@@ -545,9 +572,7 @@ def _house(address: "Address", day: date, lot: _Row, fetch: _Fetch, price_fetch:
     approval = title.get("useAprDay")
     if not use or not approval:
         return Snapshot()
-    if not re.fullmatch(r"[0-9]{8}|[0-9]{4}-[0-9]{2}-[0-9]{2}", approval):
-        raise ValueError
-    approved = date.fromisoformat(approval)
+    approved = _hub_date(approval)
     if approved > day:
         return Snapshot()
     if not title.get("totArea") or not title.get("platArea"):
@@ -617,7 +642,7 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
                 if building:
                     basis = "표제부 건물명 대조"
                 elif title.get("useAprDay"):
-                    approved = date.fromisoformat(title["useAprDay"])
+                    approved = _hub_date(title["useAprDay"])
                     basis = "단일 주건축물·사용승인연도 대조"
             else:
                 _LOG.info("market api=getBrTitleInfo outcome=no_unique_title")
@@ -640,8 +665,6 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
         try:
             prices = _pages(fetch, _HUB + "getBrHsprcInfo", lot)
             result = _public(prices, lot, unit, as_of, result, building, road)
-            if result.public_price is None:
-                _LOG.info("market api=getBrHsprcInfo outcome=no_match")
         except _UNAVAILABLE:
             pass
         except _UNREADABLE:
