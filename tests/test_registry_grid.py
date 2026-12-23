@@ -89,7 +89,23 @@ class GridTests(TestCase):
                 item = engine.evaluate(req, doc)[0][1]
                 self.assertEqual(item.status, "checked")
                 self.assertIs(item.passed, passed)
-                self.assertEqual("소유권이전청구권가등기" in item.evidence, not passed)
+                if passed and ending[1] == "2번가등기말소":
+                    self.assertIn("2번 소유권이전청구권가등기 2022-01-01 말소", item.evidence)
+                    self.assertIn("잔금일 등기에서 다시 확인 필요", item.evidence)
+                else:
+                    self.assertEqual("소유권이전청구권가등기" in item.evidence, not passed)
+                    self.assertNotIn("계약일 당일 말소", item.evidence)
+
+    def test_same_day_mixed_cancellation_names_only_the_claim(self):
+        gap = [["2", "소유권이전청구권가등기", DAY, "", ""],
+               ["3", "가압류", DAY, "", ""],
+               ["4", "2번가등기,3번가압류말소", "2022년1월1일", "", ""]]
+        req = engine.CheckRequest(address="검수", contract_date=date(2022, 1, 1),
+                                  deposit=1, monthly_rent=0)
+        item = engine.evaluate(req, parse(EMPTY, gap=gap))[0][1]
+        self.assertIs(item.passed, True)
+        self.assertIn("갑구 2번 소유권이전청구권가등기 2022-01-01 말소", item.evidence)
+        self.assertNotIn("3번", item.evidence)
 
     def test_unclear_restrictions_still_need_review(self):
         for purpose in ("금지사항등기", "파산선고"):

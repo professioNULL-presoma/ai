@@ -19,6 +19,10 @@ PURPOSE = re.compile(
     r"(?:강제|임의)?경매개시결정|전세권설정|주택임차권"
 )
 
+CLAIM = "소유권이전청구권가등기"
+# 짧은 '소유권이전'보다 먼저 매칭한다. 표 파서는 구역별 허용 목록을 그대로 쓴다.
+TEXT_PURPOSE = re.compile(rf"{CLAIM}|{PURPOSE.pattern}")
+
 
 def _sections(pages):
     groups = {"표제부": [], "갑구": [], "을구": []}
@@ -130,7 +134,11 @@ def _entries(lines, section):
         if not receipt:
             raise ValueError("접수일 누락")
         prefix = body[:receipt.start()]
-        purpose = PURPOSE.search(prefix)
+        # 축약형은 명시적인 말소 행에서만 허용하고 아래에서 원등기의 목적도 대조한다.
+        short = re.fullmatch(r"(\d+(?:-\d+)?번)가등기말소", prefix)
+        if short:
+            prefix = short[1] + CLAIM + "말소"
+        purpose = TEXT_PURPOSE.search(prefix)
         if not purpose or not re.fullmatch(r"(?:\d+(?:-\d+)?번)?", prefix[:purpose.start()]):
             raise ValueError("미지원 목적")
         if any(s in body for s in ("일부말소", "말소회복", "말소등기말소")):
@@ -143,6 +151,15 @@ def _entries(lines, section):
             raise ValueError("말소 여부 불명")
         targets = TARGET.findall(body if cancelled_entry else prefix)
         name = purpose[0]
+        if name == CLAIM:
+            if section != "갑구" or (not cancelled_entry and targets):
+                raise ValueError("가등기 구역 또는 대상 불일치")
+            if cancelled_entry and (len(targets) != 1 or not prefix.startswith(targets[0] + "번")):
+                raise ValueError("가등기 말소 대상 불명")
+            if cancelled_entry and targets[0] in records:
+                original = records[targets[0]]
+                if original["cancelled"] or original["registration_date"] > date(*map(int, receipt.groups())).isoformat():
+                    raise ValueError("가등기 말소 순서 불일치")
         # 말소 행은 대상이 여러 개이거나 목적이 다음 줄에 이어질 수 있다.
         suffix = prefix[purpose.end():]
         if cancelled_entry:
@@ -159,7 +176,7 @@ def _entries(lines, section):
         amount = None
         debtor_only = False
         if cancelled_entry:
-            if any(m[0] != name for m in PURPOSE.finditer(body)):
+            if any(m[0] != name for m in TEXT_PURPOSE.finditer(body)):
                 raise ValueError("여러 종류의 말소 확인 필요")
             if not targets:
                 raise ValueError("말소 대상 누락")
