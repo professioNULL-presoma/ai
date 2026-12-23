@@ -3,6 +3,10 @@
 # Fails if a commit credits an AI tool as author, committer, co-author, or "Generated with".
 set -euo pipefail
 ai='claude|anthropic|copilot|cursor|openai|chatgpt|gpt-|gemini|codex|devin'
+# 범위가 잘못되면 여기서 실패해야 한다 (process substitution은 set -e로 못 잡음)
+if ! shas=$(git rev-list "$@"); then
+  echo "✗ git rev-list failed: $*"; exit 2
+fi
 bad=0
 while IFS= read -r sha; do
   [ -z "$sha" ] && continue
@@ -17,5 +21,5 @@ while IFS= read -r sha; do
   if echo "$msg" | grep -qiE '^[[:space:]]*(🤖 )?generated (with|by) '; then
     echo "✗ $sha has a \"Generated with\" line"; bad=1
   fi
-done < <(git rev-list "$@")
+done <<< "$shas"
 exit $bad
