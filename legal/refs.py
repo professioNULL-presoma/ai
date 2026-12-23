@@ -33,7 +33,7 @@ ITEM_ARTICLES: dict[ItemId, list[str]] = {
     ItemId.RECENT_TRANSFER: [_H + "제3조"],  # 대항력 등 (양수인의 임대인 지위 승계)
     ItemId.SENIOR_DEBT_RATIO: [_H + "제3조의2"],
     ItemId.PRIORITY_REPAYMENT: [_H + "제8조", _D + "제10조", _D + "제11조"],  # 최우선변제
-    ItemId.CONTRACT_PARTY: ["law:공인중개사법:제25조"],  # 중개대상물의 확인·설명
+    ItemId.CONTRACT_PARTY: [_M + "제114조", _M + "제130조"],  # 대리행위의 효력, 무권대리 (위임장을 보는 이유)
     ItemId.TAX_ARREARS: [_H + "제3조의7", "law:국세징수법:제109조", "law:지방세징수법:제6조"],
     ItemId.BALANCE_DAY_REGISTRY: [_H + "제3조"],  # 대항력은 인도와 전입신고 다음 날부터
 }
@@ -44,7 +44,6 @@ ITEM_PREC_QUERIES: dict[ItemId, str] = {
     ItemId.RECENT_TRANSFER: "임차주택 양수인 임대인 지위 승계",
     ItemId.SENIOR_DEBT_RATIO: "다가구주택 선순위 임차인 보증금",
     ItemId.PRIORITY_REPAYMENT: "소액임차인 최우선변제",
-    ItemId.CONTRACT_PARTY: "중개업자 확인 설명의무 임대차",
     ItemId.BALANCE_DAY_REGISTRY: "주택임대차보호법 대항력 주민등록",
 }
 
@@ -55,15 +54,15 @@ TOPIC_ARTICLES: dict[str, list[str]] = {
     "MAINTENANCE_FEE": [],  # 관리비를 직접 정한 조문은 코퍼스에 없다 (공동주택관리법은 원룸에 맞지 않음)
     "RENT": [_H + "제7조", _H + "제7조의2", _M + "제640조", _D + "제8조", _D + "제9조"],
     "LEASE_TERM": [_H + "제4조", _H + "제6조", _H + "제6조의2", _H + "제6조의3"],
-    "EARLY_TERMINATION": [_M + "제398조", _M + "제565조", _H + "제6조의2", _M + "제635조"],
+    "EARLY_TERMINATION": [_M + "제398조", _M + "제565조", _M + "제567조"],  # 565·567은 계약금 포기 특약용
     "RESTORATION": [_M + "제615조", _M + "제654조", _M + "제626조"],
     "REPAIR": [_M + "제623조", _M + "제626조", _M + "제627조"],
     "BROKERAGE_FEE": ["law:공인중개사법:제32조", "law:공인중개사법:제33조"],
-    "USE_RESTRICTION": [_M + "제629조", _H + "제10조", _M + "제652조"],
+    "USE_RESTRICTION": [_M + "제629조", _H + "제10조"],  # 민법 652는 629를 강행규정으로 묶지 않아 뺐다
     "PROPERTY_RIGHTS": [_H + "제3조의2", _H + "제8조", _M + "제356조"],
     "LANDLORD_IDENTITY": [_H + "제3조의7", "law:공인중개사법:제25조"],
     "MOVE_IN_REGISTRATION": [_H + "제3조", _H + "제3조의6"],
-    "OTHER": [_H + "제10조", _M + "제103조", _M + "제104조"],
+    "OTHER": [_H + "제10조"],  # 103·104는 생활 규칙 특약에 붙으면 무효처럼 읽혀 뺐다
 }
 
 
