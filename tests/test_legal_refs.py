@@ -111,3 +111,28 @@ def test_legal_eval_score_and_answers():
     # 정답셋의 허용 조문은 모두 코퍼스에 있어야 한다
     for a in csv.DictReader((root / "eval" / "legal_answers.csv").open(encoding="utf-8")):
         assert all(x in refs.corpus() for x in a["acceptable"].split(";") if x), a["case_id"]
+
+
+def test_legal_eval_rescore_uses_current_need_ref(tmp_path, capsys):
+    import importlib.util
+    import json
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent
+    spec = importlib.util.spec_from_file_location("run_legal_eval", root / "eval" / "run_legal_eval.py")
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = m
+    spec.loader.exec_module(m)
+
+    run = tmp_path / "run"
+    run.mkdir()
+    # 지난 실행에서는 근거가 필요한 문장(Y)이었고 아무것도 안 붙었다
+    run.joinpath("cases.json").write_text(json.dumps([
+        {"case_id": "X1", "need_ref": "Y", "acceptable": ["law:민법:제629조"], "got": [], "precedents": 0, "sec": 1.0},
+    ]), encoding="utf-8")
+    answers = tmp_path / "answers.csv"
+    answers.write_text("case_id,clause,need_ref,acceptable,note\nX1,가상,N,,근거 없음\n", encoding="utf-8")
+    assert m.main(["--rescore", str(run), "--answers", str(answers)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["빈 목록 정답률"] == 1.0  # 지금 정답셋은 N이므로 빈 목록이 정답

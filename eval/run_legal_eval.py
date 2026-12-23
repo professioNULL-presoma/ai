@@ -78,7 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.rescore:
         answers = {a["case_id"]: a for a in csv.DictReader(args.answers.open(encoding="utf-8"))}
         rows = json.loads((args.rescore / "cases.json").read_text(encoding="utf-8"))
-        for r in rows:
+        for r in rows:  # 정답에 해당하는 두 필드를 모두 지금 정답셋으로 바꾼다
+            r["need_ref"] = answers[r["case_id"]]["need_ref"]
             r["acceptable"] = [x for x in answers[r["case_id"]]["acceptable"].split(";") if x]
         print(json.dumps({"rescore": str(args.rescore), "cases": len(rows), **score(rows)}, ensure_ascii=False, indent=1))
         return 0
