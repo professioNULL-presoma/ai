@@ -175,6 +175,33 @@ def local_unit(raw: str) -> tuple[str | None, str | None] | None:
     return (query.floor, query.ho) if query is not None else None
 
 
+def registry_unit_issue(raw: str, document: dict) -> str | None:
+    """입력과 표제부의 식별 정보만 대조한다. 소재지나 건물의 일치를 추정하지 않는다."""
+    if document.get("status") == "missing":
+        return None  # 미제출·다운로드 실패는 등기 모듈이 처리한다.
+    if document.get("status") != "parsed":
+        return "등기부를 읽지 못해 입력한 호수와 대조할 수 없습니다."
+    query = _split(raw)
+    title = document.get("title") or {}
+    if not query or not query.ho:
+        return "입력 주소에서 호수를 구분할 수 없습니다."
+    if not title.get("unit"):
+        return "등기부 표제부에서 호수를 확인할 수 없습니다."
+    if query.ho != title["unit"]:  # 0301호를 임의로 301호로 바꾸지 않는다.
+        return "입력한 호수와 등기부 표제부의 호수가 다릅니다."
+    floor = title.get("floor")
+    if type(floor) is not int or not 1 <= floor <= 999:
+        return "등기부 표제부에서 층을 확인할 수 없습니다."
+    if query.floor and query.floor != str(floor):
+        return "입력한 층과 등기부 표제부의 층이 다릅니다."
+    # 현재 마스킹 사본에는 동 번호가 남지 않는다. 호수만으로 동을 추정하지 않는다.
+    if query.dong != title.get("dong"):
+        if query.dong and title.get("dong"):
+            return "입력한 동과 등기부 표제부의 동이 다릅니다."
+        return "입력 주소와 등기부 표제부의 동을 대조할 수 없습니다."
+    return None
+
+
 class _NoKey(OSError):
     pass
 

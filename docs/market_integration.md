@@ -87,15 +87,23 @@ python eval/run_eval.py --answers eval/private/answers.csv --split 개발 --live
 
 ## PDF부터 응답까지
 
-로컬 PowerShell에서 아래 명령으로 가상 PDF를 메모리에 만들고 테스트 전용 FastAPI 앱의 `/check` 요청을 실행한다. 서비스 앱에는 경로를 추가하지 않는다. 스토리지 다운로드와 주소·공공데이터 응답만 가상 데이터로 대체한다.
+AI 저장소 루트의 로컬 PowerShell에서 아래 명령을 실행한다. `test_check_registry_unit.py`와 `test_service_market.py`는 정식 FastAPI 앱의 `/check`로 가상 PDF를 검증한다. 스토리지 다운로드와 주소·공공데이터 응답은 가상 데이터로 대체한다. `test_check_pdf.py`는 별도 심사 조건을 주입하는 테스트 전용 앱이다.
 
 ```powershell
-python -B -m pytest -q -p no:cacheprovider tests/test_check_pdf.py tests/test_service_market.py
+python -B -m pytest -q -p no:cacheprovider tests/test_check_registry_unit.py tests/test_service_market.py tests/test_check_pdf.py
 ```
 
-1. #24의 PDF 읽기와 파싱 결과를 `tests.check_flow.check_document`에 전달한다. 서류가 없으면 기존 사실값을 사용하지 않는다. 확인된 층·호가 표제부와 다르면 등기 결과를 보류한다. 표제부 파서에서 지번과 건물 식별자를 반환하지 않아 동일 물건 여부까지 보증할 수는 없다.
-2. 주소와 공공자료를 한 번씩 조회해 같은 결과를 건축물 확인과 금액 계산에 사용한다. `registry.evaluate`는 `BuildingFacts`에 표시가 없거나 용도가 불분명하면 판독 불가로, 대장이 없으면 미확인으로 둔다. 이 경로에서는 최근 이전 기준 기간을 정하지 않았다.
-3. `prior_mortgage`의 판독 상태와 `RegistryFacts`를 함께 전달한다. 판독 실패와 서류 부재가 각각 `unreadable`과 `missing`으로 남는지, 13개 항목과 점수가 JSON 직렬화 이후에도 일치하는지 확인한다.
+1. 정식 경로와 테스트 앱은 같은 `registry_for_address`에서 판독 결과를 대조한다. 주소 조회 실패와 무관하게 입력한 호수의 앞자리 0을 유지하고, 층을 입력했으면 표제부와 대조한다. 동을 한쪽에서만 확인했거나 호수를 구분할 수 없으면 등기 결과를 보류한다.
+2. 주소와 공공자료를 한 번씩 조회해 같은 결과를 건축물 확인과 금액 계산에 사용한다. `registry.evaluate`는 `BuildingFacts`에 표시가 없거나 용도가 불분명하면 판독 불가로, 대장이 없으면 미확인으로 둔다. 정식 경로에서는 최근 이전 기준 기간 설정을 유지한다. 아래 가상 사례에는 기준 기간을 지정하지 않았다.
+3. 서류가 없으면 `missing`이다. 판독 실패나 호실 대조 실패 시 채권·임차권·열람일을 제외하고 앞선 담보, 권리 제한, 최근 이전, 보증보험, 선순위 비율, 최우선변제 안내를 `unreadable`로 둔다. 등급은 `null`이며 `notice`와 `evidence`에 사유를 표시한다. 독립적으로 확인한 전세가율, 건축물 정보, 사용자 응답은 유지한다.
+
+### 주소 대조의 한계
+
+현재 마스킹 사본과 파서는 지번·건물 식별자·동 번호를 넘기지 않는다. 입력에 동이 있으면 호수만으로 판단하지 않는다. 층·호가 같더라도 사용자가 소재지와 건물을 직접 확인해야 한다.
+
+한 문서에 다른 층·호가 섞이거나 지하 표기가 있는 경우는 프론트 #43의 사본 생성 단계에서 차단한다. 이 단계를 거치지 않은 PDF에서 파서가 첫 층·호만 반환하면 엔진은 원래 표기의 모호함을 감지할 수 없다.
+
+### 가상 문서 검증 결과
 
 | 같은 주소의 가상 문서 | 채권최고액 합계 | 통과 / 확인 | 미확인 |
 | --- | --- | --- | --- |
