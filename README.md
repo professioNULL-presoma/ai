@@ -361,7 +361,7 @@ python eval/run_eval.py --answers eval/private/answers.csv --split 개발   # �
 ```bash
 python scripts/integration_check.py                    # 로컬: 개발용 피해·정상 각 5건 (S3 대신 eval/private 등기부)
 python scripts/integration_check.py --limit 0          # 개발용 전체
-python scripts/integration_check.py --require-market   # 시세 항목이 하나도 확인 안 되면 실패
+python scripts/integration_check.py --require-market   # 마지막 단계에서 점수 대상 시세 항목(안내 제외)이 하나도 확인 안 되면 실패
 python scripts/integration_check.py --base-url http://localhost:8000 \
   --address "가상시 가상동 1" --deposit 100000000 --contract-date 2026-12-20 [--s3-key KEY]   # 실행 중인 서버
 ```
