@@ -347,6 +347,23 @@ python eval/run_eval.py --answers eval/private/answers.csv --split 개발   # �
 - 실행마다 정답 파일 옆 `runs/<시각>/`에 `summary.json`(지표, 엔진 버전, 설정, 커밋, 정답 파일 해시)과 `cases.csv`가 남는다. `cases.csv`의 `cause`에 원인(추출 오류 / 기준선 오류 / 누락 항목 / 예외)을 적으면 다음 실행에서 같은 매물에 이어진다
 - 실제 정답셋(주소·사건번호·등기부)은 `eval/private/`에만 두고 커밋하지 않는다. `eval/runs/`도 커밋하지 않는다
 
+### 통합 확인 (#42)
+
+`/check`를 HTTP로 불러 1단계(등기부 없음)와 2단계(등기부 포함)를 한 번에 확인하고 응답 규칙을 검사한다.
+
+```bash
+python scripts/integration_check.py                    # 로컬: 개발용 피해·정상 각 5건 (S3 대신 eval/private 등기부)
+python scripts/integration_check.py --limit 0          # 개발용 전체
+python scripts/integration_check.py --require-market   # 시세 항목이 하나도 확인 안 되면 실패
+python scripts/integration_check.py --base-url http://localhost:8000 \
+  --address "가상시 가상동 1" --deposit 100000000 --contract-date 2026-12-20 [--s3-key KEY]   # 실행 중인 서버
+```
+
+- 검사: 항목 13개, 등급 null 규칙(등기부 항목 확인 여부와 일치), 안내 문구 결론 표현 금지, 1단계 열람일 없음, 로그에 주소 없음, 검사 0건이면 실패
+- 2단계에서 열람일을 못 읽은 건 실패가 아니라 `참고`로 따로 보여 준다 (명세상 못 읽으면 null)
+- 화면에는 사례 번호와 시세 항목 상태만 찍는다. `--out`으로 응답 전체를 저장할 땐 `eval/private/` 아래에 둔다
+- 규칙 위반이 있으면 종료 코드 1
+
 ### 등기부 확인 (#18)
 
 레포 루트에서 실행한다. 예시 출력에는 주소와 이름을 포함하지 않는다.
