@@ -21,7 +21,7 @@ router = APIRouter(tags=["analysis"])
 def run_review(req: ReviewRequest) -> ReviewResponse:
     s = get_settings()
     try:
-        return review(req.pages, req.contract, get_llm(), s.llm_model, s.llm_review_timeout_sec)
+        return review(req.pages, req.contract, get_llm(), s.claude_model, s.llm_review_timeout_sec)
     except LlmTimeout as e:
         raise HTTPException(504, str(e)) from e
     except LlmError as e:
