@@ -132,7 +132,7 @@ class LawClient:
         """대법원 판례 본문 검색 (search=2 본문, org=400201 대법원)."""
         data = self._get("lawSearch.do", {"target": "prec", "query": query, "display": display,
                                           "search": 2, "org": "400201"},
-                         f"prec-search-{query}", "PrecSearch")
+                         f"prec-search-{query}-d{display}", "PrecSearch")  # 건수를 바꾸면 다른 캐시
         rows = data["PrecSearch"].get("prec") or []
         rows = [rows] if isinstance(rows, dict) else rows
         return [{"id": r["판례일련번호"], "case_no": r.get("사건번호"), "court": r.get("법원명"),

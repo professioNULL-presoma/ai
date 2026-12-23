@@ -60,7 +60,7 @@ frontend (모바일 웹) ──▶ backend (Spring Boot) ──내부 HTTP──
 
 ```bash
 python scripts/build_legal_corpus.py            # .env의 LAW_OC로 API 호출, 응답은 legal/.cache에 저장 (커밋 안 함)
-python scripts/build_legal_corpus.py --offline  # API 중단 시 캐시로 재현. 캐시도 없으면 log.missing에 남김
+python scripts/build_legal_corpus.py --offline  # API 중단 시 캐시로 재현. 캐시도 없으면 log.missing에 남김. 조문이나 판례가 0개면 기존 파일을 두고 실패
 ```
 
 - 수집 목록은 `legal/sources.py`. 판례는 대법원 민사 판례 중 참조조문이 주택임대차보호법·민법 임대차(제618~654조)·공인중개사법인 것만 넣고, 판결 전문(당사자·대리인 이름)은 담지 않는다

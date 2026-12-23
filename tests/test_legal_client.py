@@ -128,3 +128,23 @@ def test_committed_corpus_is_clean():
             assert (d["summary"] or d["holdings"]) and build.relevant(d)
     raw = json.dumps(corpus, ensure_ascii=False)
     assert "OC=" not in raw and "판례내용" not in raw
+
+
+def test_precedent_search_cache_depends_on_display(tmp_path):
+    rows = {"PrecSearch": {"prec": [{"판례일련번호": "1", "사건번호": "2099다1"}]}}
+    client(tmp_path, [rows]).search_precedents("보증금", display=10)
+    c = LawClient(SECRET, cache_dir=tmp_path, http=FakeHttp([]), offline=True)
+    assert c.search_precedents("보증금", display=10)[0]["case_no"] == "2099다1"
+    with pytest.raises(LawUnavailable):  # 건수가 다르면 이전 캐시를 쓰지 않는다
+        c.search_precedents("보증금", display=30)
+
+
+def test_build_keeps_existing_corpus_when_nothing_collected(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "corpus.json"
+    out.write_text('{"docs": ["기존"]}', encoding="utf-8")
+    empty = tmp_path / "empty-cache"
+    monkeypatch.setattr(build, "LawClient",
+                        lambda oc, **kw: LawClient(None, cache_dir=empty, http=FakeHttp([]), **kw))
+    assert build.main(["--offline", "--out", str(out)]) == 1
+    assert out.read_text(encoding="utf-8") == '{"docs": ["기존"]}'
+    assert "바꾸지 않음" in capsys.readouterr().out

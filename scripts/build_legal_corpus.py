@@ -105,8 +105,13 @@ def main(argv: list[str] | None = None) -> int:
 
     oc = dotenv_values(ROOT / ".env").get("LAW_OC")
     corpus = build(LawClient(oc, offline=args.offline), date.today())
-    args.out.write_text(json.dumps(corpus, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     kinds = [d["kind"] for d in corpus["docs"]]
+    if not kinds.count("law") or not kinds.count("prec"):
+        # 키·캐시가 없거나 API가 막힌 경우. 빈 결과로 기존 코퍼스를 덮지 않는다
+        print(f"조문 {kinds.count('law')}개, 판례 {kinds.count('prec')}개라 {args.out}을 바꾸지 않음 "
+              f"(LAW_OC나 legal/.cache 확인, 오류 {len(corpus['log']['errors'])}건)")
+        return 1
+    args.out.write_text(json.dumps(corpus, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(f"조문 {kinds.count('law')}개, 판례 {kinds.count('prec')}개 → {args.out}")
     print(f"API {corpus['log']['api_calls']}회, 캐시 {corpus['log']['cache_hits']}회, 오류 {len(corpus['log']['errors'])}건")
     for m in corpus["log"]["missing"]:
