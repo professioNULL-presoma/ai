@@ -5,7 +5,7 @@
 로컬 모드 (기본): 앱을 프로세스 안에서 띄우고 S3 대신 정답셋의 등기부 PDF를 읽는다.
     python scripts/integration_check.py                       # 개발용 피해·정상 각 5건
     python scripts/integration_check.py --limit 0             # 개발용 전체
-    python scripts/integration_check.py --require-market      # 시세 항목이 하나도 확인 안 되면 실패
+    python scripts/integration_check.py --require-market      # 마지막 단계의 시세 4항목(안내 포함)이 모두 미확인이면 실패
 
 HTTP 모드: 실행 중인 서버에 보낸다. --s3-key를 주면 그 등기부로 2단계도 확인한다.
     python scripts/integration_check.py --base-url http://localhost:8000 \\
@@ -18,11 +18,12 @@ HTTP 모드: 실행 중인 서버에 보낸다. --s3-key를 주면 그 등기부
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import logging
+import re
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -32,11 +33,13 @@ sys.path.insert(0, str(ROOT))
 
 from engine import market, registry  # noqa: E402
 from engine.schema import CheckResponse, ItemId, ItemStatus  # noqa: E402
-from engine.scoring import REGISTRY_IDS, assert_no_verdict  # noqa: E402
+from engine.scoring import REGISTRY_IDS, SCORED_IDS, assert_no_verdict  # noqa: E402
+from eval.run_eval import parse_other_deposits, read_answers  # noqa: E402
 
 DEFAULT_ANSWERS = ROOT / "eval" / "private" / "answers.csv"
 LOCAL_PREFIX = "local:"
 MARKET_IDS = tuple(market.ITEM_IDS)
+SCORED_MARKET_IDS = tuple(i for i in MARKET_IDS if i in SCORED_IDS)
 SHORT = {
     ItemId.JEONSE_RATIO: "전세가율", ItemId.GUARANTEE_INSURANCE: "보증보험",
     ItemId.SENIOR_DEBT_RATIO: "선순위", ItemId.PRIORITY_REPAYMENT: "최우선",
@@ -98,11 +101,55 @@ def market_marks(body: dict | None) -> str:
     return " ".join(f"{SHORT[i]}{MARK.get(status.get(i.value), '?')}" for i in MARKET_IDS)
 
 
+def _checked_market_ids(body: dict | None) -> set[str]:
+    return {i["id"] for i in (body or {}).get("items", [])
+            if i["id"] in MARKET_IDS and i["status"] == ItemStatus.CHECKED}
+
+
 def market_checked(body: dict | None) -> int:
-    if not body:
-        return 0
-    return sum(1 for i in body.get("items", []) if i["id"] in {m.value for m in MARKET_IDS}
-               and i["status"] == ItemStatus.CHECKED.value)
+    return len(_checked_market_ids(body))
+
+
+def _market_coverage(stage: int, cases: list[set[str]]) -> str:
+    """점수 기준을 통과하지 못한 항목도 확인한 항목에 포함한다. 여러 항목이 확인돼도 한 사례다."""
+    scored = sum(bool(ids.intersection(SCORED_MARKET_IDS)) for ids in cases)
+    counts = ", ".join(f"{SHORT[i]} {sum(i in ids for ids in cases)}" for i in SCORED_MARKET_IDS)
+    priority = sum(ItemId.PRIORITY_REPAYMENT in ids for ids in cases)
+    return (f"{stage}단계 점수 대상 시세 1개 이상 확인 {scored}/{len(cases)} ({counts})"
+            f" · 최우선변제 안내 {priority}/{len(cases)}")
+
+
+class _MarketSummary(logging.Handler):
+    """로컬 모드에서 정해진 서비스와 상태만 센다. 원본 로그는 저장하지 않는다."""
+
+    _event = re.compile(
+        r"market api=(juso|getIndvdHousingPriceAttr|getBr(?:ExposPubuseArea|Hsprc|Title)Info|"
+        r"getRTMSDataSvc(?:AptTradeDev|RHTrade2|OffiTrade|SHTrade)|trade)"
+        r"(?: elapsed_ms=[0-9]+)? outcome=(http_[1-5][0-9]{2}|received|no_key|no_result|"
+        r"empty_response|network_error|timeout|budget_exhausted|multiple|mismatch|unique|"
+        r"invalid_input|invalid_response|no_rows|no_match|no_building_name|no_unique_unit|no_unique_title|"
+        r"unsupported_use|unconfirmed_house_type|service_error|ambiguous_names|"
+        r"confirmed_zero_trades|unavailable)"
+        r"(?: reason=([0-9]{2}|unknown|lot_mismatch|ineligible_unit|dong_mismatch|ho_mismatch|"
+        r"duplicate_unit|ambiguous_dong|unverified_dong|building_mismatch|requested_building_mismatch|"
+        r"floor_mismatch|road_mismatch|missing_unit_id|invalid_area|wrong_register|unit_id_mismatch|"
+        r"unit_label_mismatch|missing_price_fields|year_mismatch|future_date|ambiguous_price|invalid_price))?"
+    )
+
+    def __init__(self):
+        super().__init__(logging.INFO)
+        self.counts = Counter()
+
+    def emit(self, record):
+        match = self._event.fullmatch(record.getMessage())
+        if match:
+            self.counts[match.groups(default="")] += 1
+
+    def render(self):
+        yield "조회 이벤트 (두 단계 합계, 페이지 수신과 판독 결과는 중복 가능)"
+        for (api, outcome, reason), count in sorted(self.counts.items()):
+            detail = f" reason={reason}" if reason else ""
+            yield f"{api} {outcome}{detail} {count}회"
 
 
 class _Capture(logging.Handler):
@@ -154,7 +201,7 @@ def run_local(answers: Path, *, split: str | None, limit: int) -> tuple[list[dic
     from app.main import app
     from app.registry import read_document
 
-    rows = sorted(csv.DictReader(answers.open(encoding="utf-8-sig")), key=lambda r: r["case_id"])
+    rows = read_answers(answers)
     rows = [r for r in rows if not r.get("fixture") and (not split or r.get("split") == split)]
     rows = _pick(rows, limit)
     base = answers.parent
@@ -178,8 +225,10 @@ def run_local(answers: Path, *, split: str | None, limit: int) -> tuple[list[dic
     try:
         client = TestClient(app)
         for r in rows:
-            s1 = _post(client, _payload(r, s3_key=None), stage=1)
-            s2 = _post(client, _payload(r, s3_key=LOCAL_PREFIX + r["case_id"]), stage=2)
+            amount = parse_other_deposits(r.get("other_deposits"))
+            s1 = _post(client, _payload(r, s3_key=None, other_deposits=amount), stage=1)
+            key = LOCAL_PREFIX + r["case_id"]
+            s2 = _post(client, _payload(r, s3_key=key, other_deposits=amount), stage=2)
             results.append({"case_id": r["case_id"], "label": r["label"],
                             "address": r["address"], "stages": [s1, s2]})
     finally:
@@ -205,7 +254,8 @@ def run_http(base_url: str, row: dict, s3_key: str | None) -> list[dict]:
     return [{"case_id": "HTTP", "label": "", "address": row["address"], "stages": stages}]
 
 
-def report(results: list[dict], log_problems: list[str], *, require_market: bool) -> tuple[str, int]:
+def report(results: list[dict], log_problems: list[str], *, require_market: bool,
+           summary_only: bool = False) -> tuple[str, int]:
     lines = [f"{'사례':6} {'구분':4} {'1단계':6} {'2단계':6} {'확인/통과/못함':14} {'시세 항목':28} 초"]
     failures = list(log_problems)
     notes = []
@@ -226,12 +276,19 @@ def report(results: list[dict], log_problems: list[str], *, require_market: bool
             failures += [f"{r['case_id']} {i}단계: {p}" for p in st.problems]
             notes += [f"{r['case_id']} {i}단계: {n}" for n in st.notes]
 
+    if summary_only:
+        lines = []  # 사례 번호·구분·개별 판정은 집계본에 싣지 않는다.
     total = len(results)
     if total == 0:  # 정답셋 경로·split·limit 설정이 잘못돼 아무것도 검사 안 한 경우
         failures.append("검사한 사례가 0건 (정답셋 경로나 --split·--limit 확인)")
     with_market = sum(1 for r in results if market_checked(r["stages"][-1].response))
     lines.append("")
     lines.append("시세 항목 표시: O 확인, - 확인 못 함, ? 판독 불가")
+    for stage in (1, 2):
+        cases = [_checked_market_ids(r["stages"][stage - 1].response) for r in results if len(r["stages"]) >= stage]
+        if cases:
+            lines.append(_market_coverage(stage, cases))
+    lines.append("각 사례의 마지막 단계 기준 (최우선변제 안내 포함)")
     lines.append(f"시세 항목을 하나라도 확인한 사례: {with_market}/{total}")
     if total and with_market == 0:
         msg = "시세 항목이 전부 확인 못 함 (market.run 미연결 또는 조회 실패)"
@@ -241,11 +298,13 @@ def report(results: list[dict], log_problems: list[str], *, require_market: bool
             lines.append(f"경고: {msg}")
     if notes:
         lines.append(f"참고 {len(notes)}건 (실패 아님)")
-        lines += [f"  - {n}" for n in notes]
+        if not summary_only:
+            lines += [f"  - {n}" for n in notes]
     lines.append("")
     if failures:
         lines.append(f"규칙 위반 {len(failures)}건")
-        lines += [f"  - {f}" for f in failures]
+        if not summary_only:
+            lines += [f"  - {f}" for f in failures]
     else:
         lines.append("규칙 위반 없음")
     return "\n".join(lines), 1 if failures else 0
@@ -265,7 +324,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--answers", type=Path, default=DEFAULT_ANSWERS, help="정답셋 CSV (로컬 모드)")
     ap.add_argument("--split", default="개발", help="정답셋 split. 빈 문자열이면 전체")
     ap.add_argument("--limit", type=int, default=5, help="구분(피해·정상)별 사례 수. 0이면 전체")
-    ap.add_argument("--require-market", action="store_true", help="시세 항목이 하나도 확인 안 되면 실패로 본다")
+    ap.add_argument("--market-summary", action="store_true", help="로컬 사례 식별자 없이 시세와 조회 이벤트 집계만 표시")
+    ap.add_argument("--require-market", action="store_true", help="마지막 단계의 시세 4항목(안내 포함)이 모두 미확인이면 실패")
     ap.add_argument("--out", type=Path, help="응답 전체를 저장할 JSON 경로 (주소 포함, 커밋 금지)")
     ap.add_argument("--base-url", help="HTTP 모드: 서버 주소")
     ap.add_argument("--address")
@@ -274,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--contract-date", type=date.fromisoformat)
     ap.add_argument("--s3-key", help="HTTP 모드: 마스킹 등기부 S3 키 (주면 2단계도 확인)")
     args = ap.parse_args(argv)
+    if args.market_summary and (args.base_url or args.out):
+        ap.error("--market-summary는 로컬 전용이며 --out과 함께 쓸 수 없습니다")
 
     if args.base_url:
         if not (args.address and args.deposit is not None and args.contract_date):
@@ -284,10 +346,25 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if not args.answers.is_file():
             ap.error(f"정답셋이 없습니다: {args.answers}")
-        results, log_problems = run_local(args.answers, split=args.split or None, limit=args.limit)
+        logger = logging.getLogger("engine.market")
+        summary = _MarketSummary()
+        saved = logger.level, logger.propagate
+        if args.market_summary:
+            logger.addHandler(summary)
+            logger.setLevel(logging.INFO)
+            logger.propagate = False
+        try:
+            results, log_problems = run_local(args.answers, split=args.split or None, limit=args.limit)
+        finally:
+            if args.market_summary:
+                logger.removeHandler(summary)
+                logger.level, logger.propagate = saved
 
-    text, code = report(results, log_problems, require_market=args.require_market)
+    text, code = report(results, log_problems, require_market=args.require_market,
+                        summary_only=args.market_summary)
     print(text)
+    if args.market_summary:
+        print(*summary.render(), sep="\n")
     if args.out:
         _dump(results, args.out)
         print(f"\n응답 저장: {args.out}")

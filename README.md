@@ -299,7 +299,8 @@ pytest
 
 - 응답은 항목 13개(`items`), 점수(`score`), 등급(`grade`: 확인 양호·주의·확인 필요), 안내 문구(`notice`), 등기부 열람일(`registry_viewed_on`)이다
 - **두 단계 결과**: 등기부 항목을 하나도 확인하지 못하면(미제출·판독 실패) `grade`는 `null`이고 "몇 개 중 몇 개 통과"만 준다. 등기부를 넣으면 등급까지 나온다
-- `other_deposits`: 다가구처럼 등기부에 안 나오는 다른 임차인 보증금 합계를 사용자가 입력한다(원). 모르면 `null`
+- `other_deposits`에는 내 보증금을 뺀 다른 임차인 보증금 합계(원)를 입력한다. 등기된 보증금을 포함한다. 모르면 `null`, 없음을 확인했으면 `0`을 보낸다.
+- 집사 비교 상한은 전세가율 70%, 선순위 합산 비율 126%다. 별도로 확인된 선순위 합계가 없으면 사용자 입력을 합산에 한 번 반영하고 실제 선순위 여부는 별도로 확인하도록 안내한다.
 - 등기부 열람일이 계약일보다 30일 넘게 앞서면 `notice`에 최신 등기부로 다시 확인하라는 안내가 붙는다
 - 등기부를 못 받았거나 외부 자료 조회가 실패한 항목은 오류가 아니라 `200` + `missing`으로 응답한다
 - 입력 오류는 `422`, 처리 중 예외는 `500`이다. 500 응답과 로그에는 예외 종류만 남기고 메시지(등기부 원문이 섞일 수 있음)는 남기지 않는다
@@ -308,16 +309,17 @@ pytest
 
 ## 보증금 확인 엔진 (`engine/`)
 
-공공기관 기준을 통과했는지와 근거만 보여 준다. 결론("안전하다", "못 돌려받는다")은 쓰지 않는다.
+공공기관 자료와 집사 비교 기준을 구분해 근거와 함께 보여 준다. 결론("안전하다", "못 돌려받는다")은 쓰지 않는다.
 
 - 공통 형식: `engine/schema.py` (`CheckRequest`, `ItemResult`, `CheckResponse`, `ItemId`)
-- 실행 순서: `engine/registry/`(미니) `run(req) -> (items, facts)` 먼저, 그다음 `engine/market/`(감야) `run(req, facts) -> items`
-- `facts`(`RegistryFacts`)에는 채권최고액 합계, 근저당 접수일, 소유권 이전일만 담는다. 임대인 이름은 넣지 않는다
+- 시세 조회와 등기를 연결할 때는 `engine/market/`의 `load_snapshot`, `engine/registry/building.py`의 `run_with_snapshot`, 시세의 `assess` 순으로 실행한다.
+- `facts`(`RegistryFacts`)에는 채권최고액 합계, 주택임차권 보증금 합계, 근저당 접수일, 소유권 이전일, 등기부 열람일을 담는다. 임대인 이름은 넣지 않는다
 - 계약 상대방, 입금 계좌, 세금 체납, HUG 명단은 사용자가 직접 확인해 `user_checks`로 보낸다
 - `passed`는 `status`가 `checked`일 때만 `true`·`false`, `missing`·`unreadable`이면 `null`
 - 안내 항목(`priority_repayment`, `balance_day_registry`)은 `checked`여도 `passed`가 `null`이고 점수에서 빠진다
 - `evidence`에는 확인한 사실만 쓴다. 결론 표현이 있으면 `ItemResult`를 만들 때 오류가 난다 (`assert_no_verdict`)
-- registry는 백엔드가 접근 권한을 확인한 마스킹 PDF의 S3 키를 받는다. market은 현재 테스트 주소 기반 stub이다.
+- registry는 백엔드가 접근 권한을 확인한 마스킹 PDF의 S3 키를 받는다. market은 계약일 전날까지의 가격과 계약일 기준 등기 사실값을 사용한다. 위반건축물 확인과 가격 계산은 같은 건축물대장 조회 결과를 공유한다.
+- [로컬 통합 검증과 미확정 항목](docs/market_integration.md) · [주소](docs/address.md) · [건축물과 가격](docs/public_data.md) · [비율과 한도](docs/ratios.md) · [최우선변제](docs/priority.md)
 - 실행 전체는 `engine/check.py`의 `run_check(req)`가 맡는다. registry → market → 사용자 체크 → 점수·등급 순서로 돌고 `CheckResponse`를 돌려준다. eval·테스트에서는 `registry_run`, `market_run`을 넘겨 로컬 자료로 돌릴 수 있다
 - 테스트 물건은 모두 가짜 주소와 숫자다. 실제 등기부·이름·주소는 커밋하지 않는다
 
@@ -341,7 +343,7 @@ pytest
 python eval/run_eval.py                       # 가상 정답셋 5건 (eval/answers.csv)
 python eval/run_eval.py --split 시험           # 개발 / 시험 중 하나만
 python eval/run_eval.py --no-record           # 기록 없이 보기만
-python eval/run_eval.py --answers eval/private/answers.csv --split 개발   # 실제 정답셋 (로컬 전용)
+python eval/run_eval.py --answers eval/private/answers.csv --split 개발   # 로컬 등기 자료, 시세 외부 조회 없음
 ```
 
 - 정답 파일 한 줄이 매물 하나다: `case_id`, `label`(피해/정상/불확실), `answer_grade`, `answer_source`, `split`, 입력(`fixture` 또는 `address`·`deposit`·`monthly_rent`·`contract_date`·`registry_pdf`), 항목 id별 정답(`true`/`false`/빈칸)
@@ -349,6 +351,7 @@ python eval/run_eval.py --answers eval/private/answers.csv --split 개발   # �
 - 틀린 결과는 **오판**(근거를 갖고 틀림)과 **근거 부족**(자료가 없어 확인 필요)으로 나눠 센다. 항목도 틀림과 확인 못 함을 나눈다
 - 사용자 체크 4개는 평가에서 항상 비운다. 평가에는 사용자가 없고, HUG 임대인 사고 이력은 피해 라벨 기준과 겹치기 때문이다
 - 실행마다 정답 파일 옆 `runs/<시각>/`에 `summary.json`(지표, 엔진 버전, 설정, 커밋, 정답 파일 해시)과 `cases.csv`가 남는다. `cases.csv`의 `cause`에 원인(추출 오류 / 기준선 오류 / 누락 항목 / 예외)을 적으면 다음 실행에서 같은 매물에 이어진다
+- 가상 예시를 제외한 허가된 표본에만 [시세 조회와 검토 기준](docs/market_integration.md)을 선택할 수 있다. `--live-market`은 주소를 외부 API로 보내므로 대상과 권한을 먼저 확인한다.
 - 실제 정답셋(주소·사건번호·등기부)은 `eval/private/`에만 두고 커밋하지 않는다. `eval/runs/`도 커밋하지 않는다
 
 ### 통합 확인 (#42)
@@ -380,12 +383,12 @@ PYTHONPATH=. python tests/registry_demo.py
 - 데모는 가상 요청 5건과 별도로 작성한 갑구·을구 텍스트, 가상 건축물 정보를 사용한다. 정답 파일은 테스트에서만 대조한다. 실제 등기부 정확도 측정은 별도로 수행한다.
 - `registry.run(req)`는 요청의 계약일을 포함해 그날까지 접수된 내역을 적용한다. 같은 날의 시간 순서나 법적 우선순위는 판정하지 않는다. 명시된 말소와 변경만 반영하므로 전체 이력이 포함된 자료를 사용한다.
 - 최근 이전 기간은 `REGISTRY_RECENT_TRANSFER_DAYS` 또는 `recent_days` 인자로 지정한다. 경계일을 포함한다. 미설정 시 이전일은 facts에 보존하고 기간 비교는 보류한다. 데모의 90일은 테스트용이다.
-- 건축HUB 응답을 같은 물건으로 확인한 뒤 `registry.run(req, building=registry.BuildingFacts(violation=False, residential=True))`처럼 전달한다. 미제공은 missing, 값이 불완전하면 unreadable이다. 외부 API 조회와 용도 코드 변환은 별도 연동이 필요하다.
+- 건축HUB 응답을 같은 물건으로 확인한 뒤 `registry.run(req, building=registry.BuildingFacts(violation=False, residential=True))`처럼 전달한다. 미제공은 missing, 값이 불완전하면 unreadable이다. 로컬 통합에서는 확인한 전유부 용도와 위반 표시를 전달한다. 전유공용면적 자료만으로 위반 표시 유무를 알 수 없으면 통과 처리하지 않는다.
 - 요청 키는 마스킹과 소유권 검증을 마친 백엔드에서만 받는다. 표제부 누락, 복합 말소 등 판독 불가 시 등기부 항목은 통과시키지 않는다. 취소선만 있는 문서, 스캔본, 주소 일치 여부는 자동 검증하지 않는다.
 
 ## 개발 규칙
 
-[harness/CONVENTION.md](https://github.com/professioNULL-presoma/harness/blob/main/CONVENTION.md)를 따릅니다.
+[harness/CONVENTION.md](https://github.com/professioNULL-presoma/harness/blob/dev/CONVENTION.md)를 따릅니다.
 
 - 기능 브랜치 → `dev` (Squash), 배포 때 `dev` → `main` (Merge commit), PR 승인 1명
 - `.env`는 커밋하지 않는다. `.env.example`(값 비운 버전)만 커밋

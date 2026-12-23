@@ -48,6 +48,7 @@ class _Query:
     building: str = ""
     floor: str | None = None
     area: str = ""
+    lot_note: str = ""
 
 
 # 앞부분은 행정구역만 허용한다. 동·호가 도로명 앞에 있거나 '101동 301'이
@@ -99,12 +100,25 @@ _UNIT = re.compile(
     r"(?:^|[ ,])(?:(?:제 *)?(?P<dong>[0-9]{1,5}|[A-Za-z가-힣]) *동 *)?"
     r"(?:(?:제 *)?(?P<floor>[0-9]{1,3}) *층 *)?(?:제 *)?(?P<ho>[0-9]{1,5}) *호$"
 )
+_LOT_NOTE = re.compile(
+    r"\[ *(?P<lot>(?:[가-힣]+[동리]|[가-힣]+(?: ?[0-9]+)?가) "
+    r"(?:산 ?)?[1-9][0-9]{0,3}(?:-[1-9][0-9]{0,3})?)(?:번지)? *\]$"
+)
+_BUILDING = re.compile(r"(?:[0-9]+(?:차|단지) *)?[가-힣A-Za-z](?:[가-힣A-Za-z0-9 .·-]*[가-힣A-Za-z0-9])?")
 
 
 def _split(raw: str) -> _Query | None:
     if not isinstance(raw, str) or len(raw) > 200:
         return None
     line = " ".join(raw.split())
+    # 끝의 [법정동 지번]은 검색어에서 제외하되 단일 응답의 지번과 반드시 대조한다.
+    lot_note = ""
+    if "[" in line or "]" in line:
+        suffix = _LOT_NOTE.search(line)
+        if not suffix or line.count("[") != 1 or line.count("]") != 1:
+            return None
+        lot_note = _compact(suffix["lot"])
+        line = line[:suffix.start()].rstrip(" ,")
     line = _expand_region(line)
     match = _BASE.match(line)
     if not match or re.search(r"[0-9A-Za-z][동호층]", match["base"]):
@@ -139,19 +153,20 @@ def _split(raw: str) -> _Query | None:
         tail = tail[:note.start()] + " " + tail[note.end():]
     tail = tail.strip(" ,")
     if not tail:
-        return _Query(base, building=building, area=area)
+        return _Query(base, building=building, area=area, lot_note=lot_note)
     # '샘플빌 101동 301호'와 '101동301호' 모두 허용. 불명확한 숫자는 추측하지 않는다.
     unit = _UNIT.search(tail)
-    if not unit or any(value and not value.strip("0") for value in unit.groups()):
+    if not unit or unit["dong"] == "제" or any(value and not value.strip("0") for value in unit.groups()):
         return None
     prefix = tail[:unit.start()].strip()
     # 하이픈은 건물명 내부에서만 허용한다. 'B- 301호', 'B 301호' 등은 해석하지 않는다.
-    if prefix and (not re.fullmatch(r"[가-힣A-Za-z](?:[가-힣A-Za-z .·-]*[가-힣A-Za-z])?", prefix)
-                   or re.search(r"(?:^| )제?[A-Za-z]$|동$|지하|반지층|옥탑|층$", prefix)):
+    if prefix and (not _BUILDING.fullmatch(prefix)
+                   or re.search(r"(?:^| )제?[A-Za-z]$|동$|지하|반지층|옥탑|층$|[0-9] *[동층호]", prefix)
+                   or re.search(r"(?:^| )(?:제 *|[A-Za-z])?[0-9]+(?: |-|$)", prefix)):
         return None
     if prefix and building and _compact(prefix) != _compact(building):
         return None
-    return _Query(base, unit["dong"], unit["ho"], prefix or building, unit["floor"], area)
+    return _Query(base, unit["dong"], unit["ho"], prefix or building, unit["floor"], area, lot_note)
 
 
 def local_unit(raw: str) -> tuple[str | None, str | None] | None:
@@ -223,7 +238,9 @@ def _parse(row: dict, query: _Query) -> Resolution:
     if not number or not number[1].strip("0") or re.search(r"[0-9A-Za-z]\s*[동층호]\s", road):
         raise ValueError
     building = (row.get("bdNm") or "").strip()
-    if building and query.building and _compact(building) != _compact(query.building):
+    # 숫자를 포함한 건물명은 동·호와 혼동할 수 있어 Juso의 건물명 확인이 필수다.
+    if (query.building and (building or re.search(r"[0-9]", query.building))
+            and _compact(building) != _compact(query.building)):
         return Resolution("missing", "mismatch")
     li = (row.get("liNm") or "").strip()
     if query.area and _compact(query.area) not in {_compact(emd), _compact(li)}:
@@ -233,6 +250,8 @@ def _parse(row: dict, query: _Query) -> Resolution:
     lot = ("산" if row["mtYn"] == "1" else "") + str(int(bun))
     if int(ji):
         lot += "-" + str(int(ji))
+    if query.lot_note and query.lot_note != _compact((li or emd) + lot):
+        return Resolution("missing", "mismatch")
     # 단일 후보여도 다른 행정구역 또는 보정된 번지로 연결하지 않는다.
     region = " ".join((si + " " + sgg).split())
     jibun_base = " ".join(filter(None, (region, emd, li, lot)))
@@ -254,6 +273,7 @@ def resolve(raw: str, *, fetch: Callable[[str], bytes] = _request) -> Resolution
     """모호하거나 조회가 실패한 경우 주소와 후보 정보를 일절 돌려주지 않는다."""
     query = _split(raw)
     if not query:
+        _LOG.info("market api=juso outcome=invalid_input")
         return Resolution("missing", "invalid_input")
     started = monotonic()
     try:

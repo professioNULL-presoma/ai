@@ -24,10 +24,10 @@ class RegistryChecks(unittest.TestCase):
                 path = ROOT / case
                 req = CheckRequest.model_validate_json((path / "request.json").read_bytes())
                 items, facts = sample(req)
-                expected = json.loads((path / "registry_items.json").read_text())
+                expected = json.loads((path / "registry_items.json").read_bytes())
                 self.assertEqual([(i.id, i.status, i.passed) for i in items],
                                  [(i["id"], i["status"], i["passed"]) for i in expected])
-                expected_facts = json.loads((path / "registry_facts.json").read_text())
+                expected_facts = json.loads((path / "registry_facts.json").read_bytes())
                 expected_facts["tenant_deposit_total"] = None if case == "05_no_registry" else 0
                 self.assertEqual(facts.model_dump(mode="json"), expected_facts)
 

@@ -1,6 +1,7 @@
 import pytest
 
 from app.schemas.review import LlmEvidence, LlmFinding, ReviewLlmOutput
+from engine.market.address import Resolution
 from engine.schema import ItemId
 from legal import refs
 from tests.conftest import ANALYSIS_PAGES as PAGES
@@ -36,9 +37,10 @@ def test_item_refs():
     assert refs.item_refs(ItemId.JEONSE_RATIO) == ([], [])  # 집사 기준이라 연결할 법령이 없다
 
 
-def test_check_response_has_refs(client):
+def test_check_response_has_refs(client, monkeypatch):
     from tests.test_check_api import load
 
+    monkeypatch.setattr("engine.market.resolve", lambda _: Resolution("missing", "no_result"))
     req = load("02_senior_mortgage")
     req.pop("registry_s3_key")
     items = {i["id"]: i for i in client.post("/check", json=req).json()["items"]}

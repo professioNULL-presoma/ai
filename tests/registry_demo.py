@@ -25,7 +25,8 @@ SECTIONS = {
 
 
 def sample(req):
-    case = next((k for k in SECTIONS if json.loads((ROOT / k / "request.json").read_text())["address"] == req.address), None)
+    case = next((k for k in SECTIONS
+                 if json.loads((ROOT / k / "request.json").read_bytes())["address"] == req.address), None)
     if case is None:
         return registry.run(req.model_copy(update={"registry_s3_key": None}))
     gap, eul = SECTIONS[case]

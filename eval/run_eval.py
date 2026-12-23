@@ -3,6 +3,7 @@
 정답 파일(csv) 한 줄이 매물 하나다.
     case_id, label(피해/정상/불확실), answer_grade, answer_source, split
     입력: fixture(tests/fixtures 폴더 이름) 또는 address·deposit·monthly_rent·contract_date·registry_pdf
+    다른 임차인 보증금 합계: other_deposits(원), 미확인은 빈칸. 0은 확인한 0원
     항목 정답: 항목 id 칸에 true/false. 모르면 빈칸
 
 사용자 체크 4개는 평가에서 항상 비운다. 평가에는 사용자가 없고, HUG 임대인 사고 이력은
@@ -34,11 +35,13 @@ from app.registry import read_document  # noqa: E402
 from engine import ENGINE_VERSION, market, registry, stub  # noqa: E402
 from engine.check import run_check  # noqa: E402
 from engine.config import DEFAULT, ScoringConfig  # noqa: E402
+from engine.market.ratios import RatioPolicy  # noqa: E402
 from engine.schema import (  # noqa: E402
     USER_CHECK_IDS,
     CheckRequest,
     CheckResponse,
     Grade,
+    ItemResult,
     ItemStatus,
 )
 from engine.scoring import SCORED_IDS  # noqa: E402
@@ -81,6 +84,31 @@ def _bool(text: str) -> bool | None:
     return None
 
 
+def read_answers(answers: Path) -> list[dict[str, str]]:
+    # 중복 열은 앞의 금액을 덮어쓰고, 따옴표 없는 천 단위 쉼표는 금액을 여러 열로 나눈다.
+    with answers.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source, strict=True)
+        fields = reader.fieldnames or []
+        if len(set(fields)) != len(fields) or any(not k or k != k.strip() for k in fields):
+            raise ValueError("정답 CSV에 중복되거나 잘못된 열 이름이 있습니다.")
+        rows = list(reader)
+    if any(None in row or None in row.values() for row in rows):
+        raise ValueError("정답 CSV의 열 개수가 맞지 않습니다. 금액은 쉼표 없이 입력해 주세요.")
+    return sorted(rows, key=lambda r: r["case_id"])
+
+
+def parse_other_deposits(raw: str | int | None) -> int | None:
+    if raw is None or (isinstance(raw, str) and raw.strip().lower() in {"", "null", "미정", "미확인"}):
+        return None
+    if type(raw) is int and raw >= 0:
+        return raw
+    if isinstance(raw, str):
+        digits = raw.strip()
+        if digits.isascii() and digits.isdecimal():
+            return int(digits)
+    raise ValueError("other_deposits는 원 단위의 0 이상 정수로 입력하거나 비워 주세요.")
+
+
 def build_request(row: dict) -> CheckRequest:
     if row.get("fixture"):
         data = json.loads((FIXTURES / row["fixture"] / "request.json").read_text(encoding="utf-8"))
@@ -92,15 +120,30 @@ def build_request(row: dict) -> CheckRequest:
             "contract_date": date.fromisoformat(row["contract_date"]),
         }
     data["user_checks"] = {}
+    if "other_deposits" in row:
+        data["other_deposits"] = parse_other_deposits(row["other_deposits"])
     return CheckRequest.model_validate(data)
 
 
-def registry_runner(row: dict, base: Path):
+def _check_case(req: CheckRequest, row: dict, base: Path, cfg: ScoringConfig,
+                max_months: int | None, policy: RatioPolicy) -> CheckResponse:
     if row.get("fixture"):
-        return lambda req: (stub.load_items(req, "registry_items.json", registry.ITEM_IDS), stub.load_facts(req))
+        # 공개된 가상 정답셋은 등급·집계 회귀용이다. 가상 주소를 외부에 보내지 않는다.
+        return run_check(
+            req, registry_run=lambda r: (stub.load_items(r, "registry_items.json", registry.ITEM_IDS),
+                                          stub.load_facts(r)),
+            market_run=stub.fixture_market, cfg=cfg,
+        )
     pdf = row.get("registry_pdf")
     document = read_document(base / pdf) if pdf and (base / pdf).is_file() else {"status": "missing"}
-    return lambda req: registry.evaluate(req, document)
+    if max_months is None:
+        # 로컬 등기만 평가할 때는 외부 조회와 가상 정답 대체를 모두 막는다.
+        return run_check(
+            req, registry_run=lambda r: registry.evaluate(r, document),
+            market_run=lambda *_: [ItemResult(id=i, status=ItemStatus.MISSING) for i in market.ITEM_IDS],
+            cfg=cfg,
+        )
+    return run_check(req, local_document=document, max_months=max_months, policy=policy, cfg=cfg)
 
 
 def is_insufficient(res: CheckResponse, cfg: ScoringConfig) -> bool:
@@ -117,9 +160,12 @@ def _grade_label(res: CheckResponse) -> str:
     return res.grade.value if res.grade else NO_GRADE
 
 
-def evaluate_case(row: dict, base: Path, cfg: ScoringConfig) -> tuple[CaseResult, CheckResponse]:
+def evaluate_case(
+    row: dict, base: Path, cfg: ScoringConfig, *,
+    max_months: int | None = None, policy: RatioPolicy = RatioPolicy(),
+) -> tuple[CaseResult, CheckResponse]:
     req = build_request(row)
-    res = run_check(req, registry_run=registry_runner(row, base), market_run=market.run, cfg=cfg)
+    res = _check_case(req, row, base, cfg, max_months, policy)
     items = {i.id: i for i in res.items}
     wrong, missing, answered = [], [], []
     for item_id in AUTO_IDS:
@@ -222,11 +268,18 @@ def _previous(runs: Path) -> tuple[dict | None, dict[str, str]]:
     return summary, causes
 
 
-def run(answers: Path, *, split: str | None = None, cfg: ScoringConfig = DEFAULT) -> tuple[dict, list[CaseResult]]:
-    rows = sorted(csv.DictReader(answers.open(encoding="utf-8-sig")), key=lambda r: r["case_id"])
+def run(answers: Path, *, split: str | None = None, cfg: ScoringConfig = DEFAULT,
+        max_months: int | None = None, review_ratios: bool = False) -> tuple[dict, list[CaseResult]]:
+    """max_months에 12 또는 24를 전달하면 가상 예시를 제외한 주소를 외부 API에 조회한다."""
+    if max_months is not None and (type(max_months) is not int or max_months not in (12, 24)):
+        raise ValueError("비교 기간은 12개월 또는 24개월입니다.")
+    if review_ratios and max_months is None:
+        raise ValueError("시세 조회를 선택한 경우에만 검토 기준을 적용합니다.")
+    policy = RatioPolicy.review() if review_ratios else RatioPolicy()
+    rows = read_answers(answers)
     if split:
         rows = [r for r in rows if r.get("split") == split]
-    pairs = [evaluate_case(r, answers.parent, cfg) for r in rows]
+    pairs = [evaluate_case(r, answers.parent, cfg, max_months=max_months, policy=policy) for r in rows]
     cases = [c for c, _ in pairs]
     summary = {
         "metrics": metrics(cases, [r for _, r in pairs], cfg),
@@ -236,6 +289,10 @@ def run(answers: Path, *, split: str | None = None, cfg: ScoringConfig = DEFAULT
         "engine_version": ENGINE_VERSION,
         "config": {k: sorted(v) if isinstance(v, frozenset) else v for k, v in asdict(cfg).items()},
         "user_checks": "평가에서 비움",
+        "market": {
+            "max_months": max_months, "policy": policy.model_dump(mode="json"),
+            "fixture_count": sum(bool(r.get("fixture")) for r in rows),
+        },
     }
     return summary, cases
 
@@ -300,9 +357,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--answers", type=Path, default=ROOT / "eval" / "answers.csv")
     p.add_argument("--split", choices=["개발", "시험"])
     p.add_argument("--no-record", action="store_true")
+    p.add_argument("--live-market", action="store_true", help="외부 조회가 허가된 표본만 주소·시세 API에 전송")
+    p.add_argument("--market-months", type=int, choices=[12, 24], help="비교 매매 조회 상한 (기본 12개월)")
+    p.add_argument("--review-ratios", action="store_true", help="기본 70%% 대신 이전 검토안 90%%와 비교 (합산 비율 126%% 유지)")
     a = p.parse_args(argv)
     answers = a.answers.resolve()
-    summary, cases = run(answers, split=a.split)
+    if not a.live_market and (a.market_months is not None or a.review_ratios):
+        p.error("--market-months, --review-ratios는 --live-market과 함께 사용하세요.")
+    months = (a.market_months or 12) if a.live_market else None
+    summary, cases = run(answers, split=a.split, max_months=months, review_ratios=a.review_ratios)
     runs = answers.parent / "runs"
     prev, _ = _previous(runs)
     if not a.no_record:
