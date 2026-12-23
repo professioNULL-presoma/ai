@@ -76,8 +76,12 @@ def _summary(contract: ExtractResponse | None, findings: list[Finding]) -> str:
     else:
         sentences.append("특별히 주의하거나 확인할 점은 찾지 못했어요.")
     if caution:
-        topics = list(dict.fromkeys(TOPIC_LABEL[f.topic] for f in caution))
-        sentences.append(f"특히 {', '.join(topics)} 조건은 계약 전에 꼭 확인해 보세요.")
+        # 기타(OTHER)의 라벨은 "이 조건"이라 "조건은"과 붙이면 단어가 반복된다.
+        # "생활 제한 조건"처럼 라벨이 "조건"으로 끝나도 요약에서만 한 번 뺀다
+        topics = list(dict.fromkeys(TOPIC_LABEL[f.topic].removesuffix(" 조건")
+                                    for f in caution if f.topic != "OTHER"))
+        subject = f"{', '.join(topics)} 조건은" if topics else "주의할 점은"
+        sentences.append(f"특히 {subject} 계약 전에 꼭 확인해 보세요.")
     if missing:
         sentences.append(f"계약서에 빠진 내용 {len(missing)}개도 집주인과 정해 두면 좋아요.")
     return " ".join(sentences)

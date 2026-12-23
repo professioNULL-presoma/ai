@@ -150,6 +150,32 @@ def test_summary_without_contract_uses_only_final_findings(llm_client):
     assert "흡연" not in body["summary"]
 
 
+def test_summary_other_topic_does_not_repeat_word(llm_client):
+    only_other = ReviewLlmOutput(findings=[
+        _finding(risk_level="CAUTION", topic="OTHER",
+                 evidence=[LlmEvidence(page=1, clause_label="제1조", quote="매월 25일에 지불한다.")]),
+    ])
+    summary = llm_client({ReviewLlmOutput: only_other}).post("/review", json={"pages": PAGES}).json()["summary"]
+    assert "이 조건 조건" not in summary
+    assert "특히 주의할 점은 계약 전에 꼭 확인해 보세요." in summary
+
+    mixed = ReviewLlmOutput(findings=only_other.findings + [REVIEW_OUT.findings[1]])
+    summary = llm_client({ReviewLlmOutput: mixed}).post("/review", json={"pages": PAGES}).json()["summary"]
+    assert "특히 보증금 공제 조건은" in summary and "이 조건" not in summary
+
+
+def test_summary_label_ending_in_condition_does_not_repeat(llm_client):
+    use = _finding(risk_level="CAUTION", topic="USE_RESTRICTION",
+                   evidence=[LlmEvidence(page=1, clause_label="제1조", quote="매월 25일에 지불한다.")])
+    other = _finding(risk_level="CAUTION", topic="OTHER",
+                     evidence=[LlmEvidence(page=1, clause_label="제1조", quote="매월 25일에 지불한다.")])
+    for findings in ([use], [use, other]):
+        out = ReviewLlmOutput(findings=findings)
+        summary = llm_client({ReviewLlmOutput: out}).post("/review", json={"pages": PAGES}).json()["summary"]
+        assert "조건 조건" not in summary
+        assert "특히 생활 제한 조건은" in summary
+
+
 def test_won_format():
     from app.services.review import _won
 
