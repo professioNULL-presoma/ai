@@ -4,7 +4,7 @@ import logging
 import time
 from typing import Protocol, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.config import get_settings
 
@@ -34,6 +34,10 @@ class ClaudeLlm:
         self.effort = effort
         # 키가 비어 있으면 SDK가 환경의 인증 정보(ant auth login 등)를 찾는다
         self._client = anthropic.Anthropic(api_key=api_key or None, max_retries=max_retries)
+        c = self._client
+        if not (c.api_key or c.auth_token or c.credentials):
+            # 그대로 두면 요청 때 SDK가 TypeError를 내서 500이 된다
+            raise LlmError("LLM 인증 정보가 없습니다 (ANTHROPIC_API_KEY 또는 ant auth login)")
 
     def parse(self, system: str, user: str, schema: type[T], timeout: float) -> tuple[T, str]:
         import anthropic
@@ -56,6 +60,9 @@ class ClaudeLlm:
             raise LlmTimeout(f"LLM 응답 시간 초과 ({timeout:.0f}초)") from e
         except anthropic.APIError as e:
             raise LlmError(f"LLM 호출 실패: {type(e).__name__}") from e
+        except (ValidationError, ValueError) as e:
+            # 응답이 스키마와 다름. 원문(계약서 내용이 섞일 수 있음)은 메시지와 로그에 남기지 않는다
+            raise LlmError(f"LLM 응답 형식 오류: {type(e).__name__}") from None
         if res.stop_reason != "end_turn" or res.parsed_output is None:
             raise LlmError(f"LLM 응답을 받지 못했습니다: {res.stop_reason}")
         # 계약서 내용은 로그에 남기지 않고 사용량·시간만 남긴다
@@ -73,5 +80,5 @@ def get_llm() -> Llm:
     global _llm
     if _llm is None:
         s = get_settings()
-        _llm = ClaudeLlm(s.anthropic_api_key, s.llm_model, s.llm_effort, s.llm_max_retries)
+        _llm = ClaudeLlm(s.anthropic_api_key, s.claude_model, s.llm_effort, s.llm_max_retries)
     return _llm
