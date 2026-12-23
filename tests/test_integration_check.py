@@ -39,10 +39,22 @@ def test_stage1_response_follows_rules(client):
     assert ic.check_response(_stage1(client), stage=1) == []
 
 
-def test_stage2_flags_missing_viewed_on(client, fixture_registry):
+def test_stage2_missing_viewed_on_is_note_not_failure(client, fixture_registry):
     body = client.post("/check", json=load("02_senior_mortgage")).json()
     assert body["registry_viewed_on"] is None  # 테스트 물건에는 열람일이 없다
-    assert ic.check_response(body, stage=2) == ["2단계인데 열람일이 없음"]
+    assert ic.check_response(body, stage=2) == []
+    assert ic.check_notes(body, stage=2) == ["2단계인데 열람일을 못 읽음 (권리 판독은 그대로)"]
+    s = ic.StageResult(200, 0.1, body, [], ic.check_notes(body, stage=2))
+    text, code = ic.report([{"case_id": "X001", "label": "정상", "address": "가상", "stages": [s]}],
+                           [], require_market=False)
+    assert code == 0 and "참고 1건" in text
+
+
+def test_zero_cases_fails():
+    text, code = ic.report([], [], require_market=True)
+    assert code == 1 and "0건" in text
+    _, code = ic.report([], [], require_market=False)
+    assert code == 1
 
 
 def test_grade_null_rule_and_missing_items(client):

@@ -50,6 +50,7 @@ class StageResult:
     seconds: float
     response: dict | None = None
     problems: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # 실패는 아니지만 사람이 볼 것
 
 
 def check_response(body: dict, *, stage: int) -> list[str]:
@@ -80,9 +81,14 @@ def check_response(body: dict, *, stage: int) -> list[str]:
     else:
         if not registry_checked:
             problems.append("2단계인데 등기부 항목을 하나도 확인 못 함")
-        if res.registry_viewed_on is None:
-            problems.append("2단계인데 열람일이 없음")
     return problems
+
+
+def check_notes(body: dict, *, stage: int) -> list[str]:
+    """실패로 보지 않는 관찰. 열람일은 명세상 못 읽으면 null이라 2단계에서도 실패가 아니다."""
+    if stage == 2 and body.get("registry_viewed_on") is None:
+        return ["2단계인데 열람일을 못 읽음 (권리 판독은 그대로)"]
+    return []
 
 
 def market_marks(body: dict | None) -> str:
@@ -115,7 +121,7 @@ def _post(client, payload: dict, *, stage: int) -> StageResult:
     if r.status_code != 200:
         return StageResult(r.status_code, sec, None, [f"HTTP {r.status_code}"])
     body = r.json()
-    return StageResult(200, sec, body, check_response(body, stage=stage))
+    return StageResult(200, sec, body, check_response(body, stage=stage), check_notes(body, stage=stage))
 
 
 def _payload(row: dict, *, s3_key: str | None, other_deposits: int | None = None) -> dict:
@@ -202,6 +208,7 @@ def run_http(base_url: str, row: dict, s3_key: str | None) -> list[dict]:
 def report(results: list[dict], log_problems: list[str], *, require_market: bool) -> tuple[str, int]:
     lines = [f"{'사례':6} {'구분':4} {'1단계':6} {'2단계':6} {'확인/통과/못함':14} {'시세 항목':28} 초"]
     failures = list(log_problems)
+    notes = []
     for r in results:
         s = r["stages"]
         grades = []
@@ -217,8 +224,11 @@ def report(results: list[dict], log_problems: list[str], *, require_market: bool
                      f"{(grades[1] if len(grades) > 1 else '-'):6} {counts:14} {market_marks(last):28} {secs}")
         for i, st in enumerate(s, start=1):
             failures += [f"{r['case_id']} {i}단계: {p}" for p in st.problems]
+            notes += [f"{r['case_id']} {i}단계: {n}" for n in st.notes]
 
     total = len(results)
+    if total == 0:  # 정답셋 경로·split·limit 설정이 잘못돼 아무것도 검사 안 한 경우
+        failures.append("검사한 사례가 0건 (정답셋 경로나 --split·--limit 확인)")
     with_market = sum(1 for r in results if market_checked(r["stages"][-1].response))
     lines.append("")
     lines.append("시세 항목 표시: O 확인, - 확인 못 함, ? 판독 불가")
@@ -229,6 +239,9 @@ def report(results: list[dict], log_problems: list[str], *, require_market: bool
             failures.append(msg)
         else:
             lines.append(f"경고: {msg}")
+    if notes:
+        lines.append(f"참고 {len(notes)}건 (실패 아님)")
+        lines += [f"  - {n}" for n in notes]
     lines.append("")
     if failures:
         lines.append(f"규칙 위반 {len(failures)}건")
