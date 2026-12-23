@@ -1,0 +1,35 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  attribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: No AI tool attribution
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            scripts/check-attribution.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          else
+            before="${{ github.event.before }}"
+            if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+              # 새 브랜치 첫 push: 이력 전체가 아니라 이 커밋만 본다 (PR 이벤트가 범위를 따로 검사한다)
+              scripts/check-attribution.sh -1 "${{ github.sha }}"
+            else
+              scripts/check-attribution.sh "$before..${{ github.sha }}"
+            fi
+          fi
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      # PaddleOCR은 OCR을 실제로 돌릴 때만 불러온다. 테스트는 가짜 엔진을 써서 설치하지 않는다 (수 분 절약).
+      - name: Install
+        run: |
+          grep -v '^paddle' requirements.txt > requirements-ci.txt
+          pip install -r requirements-ci.txt pytest httpx
+      - run: python -m pytest -q

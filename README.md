@@ -56,6 +56,15 @@ frontend (모바일 웹) ──▶ backend (Spring Boot) ──내부 HTTP──
 
 ### 4. 법령·판례 근거
 - 항목 id → 법령 조문·판례를 국가법령정보 Open API로 불러와 연결
+- 공식 출처에서 확인한 자료만 `legal/corpus.json`에 담는다 (#9). 확인 못 한 자료·시행 전 조문은 연결하지 않는다
+
+```bash
+python scripts/build_legal_corpus.py            # .env의 LAW_OC로 API 호출, 응답은 legal/.cache에 저장 (커밋 안 함)
+python scripts/build_legal_corpus.py --offline  # API 중단 시 캐시로 재현. 캐시도 없으면 log.missing에 남김. 조문이나 판례가 0개면 기존 파일을 두고 실패
+```
+
+- 수집 목록은 `legal/sources.py`. 판례는 대법원 민사 판례 중 참조조문이 주택임대차보호법·민법 임대차(제618~654조)·공인중개사법인 것만 넣고, 판결 전문(당사자·대리인 이름)은 담지 않는다
+- `corpus.json`의 `log`에 API 호출 수, 캐시 사용 수, 오류, 확인 못 한 자료가 남는다
 
 ## 일정
 
@@ -340,6 +349,23 @@ python eval/run_eval.py --answers eval/private/answers.csv --split 개발   # �
 - 실행마다 정답 파일 옆 `runs/<시각>/`에 `summary.json`(지표, 엔진 버전, 설정, 커밋, 정답 파일 해시)과 `cases.csv`가 남는다. `cases.csv`의 `cause`에 원인(추출 오류 / 기준선 오류 / 누락 항목 / 예외)을 적으면 다음 실행에서 같은 매물에 이어진다
 - 가상 예시를 제외한 허가된 표본에만 [시세 조회와 검토 기준](docs/market_integration.md)을 선택할 수 있다. `--live-market`은 주소를 외부 API로 보내므로 대상과 권한을 먼저 확인한다.
 - 실제 정답셋(주소·사건번호·등기부)은 `eval/private/`에만 두고 커밋하지 않는다. `eval/runs/`도 커밋하지 않는다
+
+### 통합 확인 (#42)
+
+`/check`를 HTTP로 불러 1단계(등기부 없음)와 2단계(등기부 포함)를 한 번에 확인하고 응답 규칙을 검사한다.
+
+```bash
+python scripts/integration_check.py                    # 로컬: 개발용 피해·정상 각 5건 (S3 대신 eval/private 등기부)
+python scripts/integration_check.py --limit 0          # 개발용 전체
+python scripts/integration_check.py --require-market   # 시세 항목이 하나도 확인 안 되면 실패
+python scripts/integration_check.py --base-url http://localhost:8000 \
+  --address "가상시 가상동 1" --deposit 100000000 --contract-date 2026-12-20 [--s3-key KEY]   # 실행 중인 서버
+```
+
+- 검사: 항목 13개, 등급 null 규칙(등기부 항목 확인 여부와 일치), 안내 문구 결론 표현 금지, 1단계 열람일 없음, 로그에 주소 없음, 검사 0건이면 실패
+- 2단계에서 열람일을 못 읽은 건 실패가 아니라 `참고`로 따로 보여 준다 (명세상 못 읽으면 null)
+- 화면에는 사례 번호와 시세 항목 상태만 찍는다. `--out`으로 응답 전체를 저장할 땐 `eval/private/` 아래에 둔다
+- 규칙 위반이 있으면 종료 코드 1
 
 ### 등기부 확인 (#18)
 
