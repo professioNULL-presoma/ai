@@ -65,6 +65,10 @@ python scripts/build_legal_corpus.py --offline  # API 중단 시 캐시로 재�
 
 - 수집 목록은 `legal/sources.py`. 판례는 대법원 민사 판례 중 참조조문이 주택임대차보호법·민법 임대차(제618~654조)·공인중개사법인 것만 넣고, 판결 전문(당사자·대리인 이름)은 담지 않는다
 - `corpus.json`의 `log`에 API 호출 수, 캐시 사용 수, 오류, 확인 못 한 자료가 남는다
+- 연결 (#11, `legal/refs.py`)
+  - `/check`: 항목마다 정해 둔 조문(`ITEM_ARTICLES`)과, 그 주제로 모은 판례 중 연결 조문을 인용한 최근 판례 2건. LLM 없음
+  - `/review`: 계약서 글자 2개 단위 검색으로 고른 후보 + 주제별 기본 조문을 프롬프트에 주고, LLM은 지적마다 후보 id만 고른다. 후보 밖 id는 서버가 버린다
+- 연결 평가: `python eval/run_legal_eval.py` (가상 특약 20문장, `eval/legal_answers.csv`). 연결률·조문 정확도·빈 목록 정답률을 낸다. 실제 LLM을 부른다
 
 ## 일정
 

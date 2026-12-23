@@ -6,10 +6,11 @@
 
 import json
 
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 # v2: 위험도 기준을 구체화 (v1은 일반 점검 사항까지 CAUTION으로 과하게 분류)
 # v3: question을 항상 문자열로 받음 (GOOD은 빈 문자열). 근거 없는 지적은 MISSING만 허용한다고 명시
 # v4: summary를 LLM에 요청하지 않음 (서버가 검증된 값으로 만듦)
+# v5: 참고 자료(공식 출처 조문·판례 후보) 목록을 주고 지적마다 ref_ids를 고르게 함
 
 SYSTEM = """\
 너는 원룸 임대차 계약을 앞둔 임차인(자취생·대학생·사회초년생)을 돕는 계약서 검토 도우미다.
@@ -60,6 +61,12 @@ topic
 - question: CAUTION·CHECK는 반드시 집주인에게 물어볼 질문 한 문장을 쓴다. GOOD은 빈 문자열("").
 - MUST_KNOW·DISCUSS 항목은 반드시 근거가 된 계약서 문장이 있어야 한다. 근거 문장이 없는 내용은 MISSING으로만 쓴다.
 
+## 참고 자료 (ref_ids)
+- 사용자 메시지 끝의 참고 자료 목록은 국가법령정보센터에서 확인한 조문·대법원 판례다.
+- 지적마다 그 내용과 직접 관련된 자료의 id를 0~3개 ref_ids에 넣는다. 목록에 없는 id는 쓰지 않는다.
+- 조문은 그 지적의 주제를 직접 규정하는 것만 고른다. 판례는 사실관계가 비슷할 때만 고른다. 애매하면 빈 목록으로 둔다.
+- 설명(explanation)에서 자료를 근거로 결론을 내리지 않는다. "법에 따르면 무효" 같은 판단은 쓰지 않는다.
+
 ## 빠진 내용 점검
 계약서에 아래 내용이 없거나 불분명하면 MISSING 항목으로 만든다. 원룸 계약에서 분쟁이 잦은 것들이다.
 - 관리비에 포함되는 항목(수도·인터넷·전기·가스 등)
@@ -73,10 +80,13 @@ topic
 """
 
 
-def user_message(pages: list[tuple[int, str]], contract: dict | None) -> str:
+def user_message(pages: list[tuple[int, str]], contract: dict | None,
+                 references: list[tuple[str, str]] | None = None) -> str:
     body = "\n\n".join(f"[페이지 {n}]\n{text}" for n, text in pages)
     parts = ["다음 원룸 임대차 계약서를 임차인 입장에서 검토해 줘."]
     if contract:
         parts.append("정리된 계약 조건(참고용, 원문이 우선):\n" + json.dumps(contract, ensure_ascii=False, default=str))
     parts.append(body)
+    if references:
+        parts.append("참고 자료 목록 (ref_ids에는 아래 id만 쓴다):\n" + "\n".join(f"[{i}] {t}" for i, t in references))
     return "\n\n".join(parts)

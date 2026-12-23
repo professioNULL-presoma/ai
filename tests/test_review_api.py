@@ -6,7 +6,7 @@ from tests.test_extract_api import EXTRACT_OUT
 
 def _finding(**kw) -> LlmFinding:
     base = dict(category="MUST_KNOW", risk_level="CHECK", topic="OTHER", title="t", explanation="e",
-                actions=["a"], evidence=[], question="q?")
+                actions=["a"], evidence=[], question="q?", ref_ids=[])
     base.update(kw)
     return LlmFinding(**base)
 

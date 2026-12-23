@@ -6,6 +6,7 @@ from engine import market, registry
 from engine.config import DEFAULT, ScoringConfig
 from engine.schema import CheckRequest, CheckResponse, ItemId, ItemResult, ItemStatus, RegistryFacts
 from engine.scoring import grade, score, user_check_items
+from legal.refs import item_refs
 
 RegistryRun = Callable[[CheckRequest], tuple[list[ItemResult], RegistryFacts]]
 MarketRun = Callable[[CheckRequest, RegistryFacts], list[ItemResult]]
@@ -20,6 +21,12 @@ BALANCE_DAY = ItemResult(
 STALE_REGISTRY_DAYS = 30
 
 
+def _with_refs(item: ItemResult) -> ItemResult:
+    """항목마다 정해 둔 조문과 판례를 붙인다 (legal/refs.py). 통과 여부와는 상관없이 같은 근거를 보여준다."""
+    laws, precedents = item_refs(item.id)
+    return item.model_copy(update={"law_refs": laws, "precedents": item.precedents or precedents})
+
+
 def run_check(
     req: CheckRequest,
     *,
@@ -30,7 +37,7 @@ def run_check(
     """registry_run·market_run을 넘기면 그걸 쓴다 (eval에서 로컬 등기부를 쓸 때, 테스트할 때)."""
     reg_items, facts = (registry_run or (lambda r: registry.run(r)))(req)
     mkt_items = (market_run or market.run)(req, facts)
-    items = [*reg_items, *mkt_items, *user_check_items(req.user_checks), BALANCE_DAY]
+    items = [_with_refs(i) for i in (*reg_items, *mkt_items, *user_check_items(req.user_checks), BALANCE_DAY)]
     s = score(items)
     g, notice = grade(items, s, cfg)
     viewed = facts.viewed_on
