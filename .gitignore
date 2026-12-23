@@ -24,3 +24,4 @@ samples/*
 eval/private/
 # 평가 실행 결과 (가상 정답셋은 다시 돌리면 나온다)
 eval/runs/
+legal/.cache/
