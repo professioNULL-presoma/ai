@@ -120,6 +120,7 @@ def test_priority_only_is_not_scored_market(client, monkeypatch, capsys):
     text = capsys.readouterr().out
     assert code == 1 and "시세 항목을 하나라도 확인한 사례: 18/52" in text
     assert "점수 대상 시세 항목(전세가율·보증보험·선순위)을 확인한 사례가 없음" in text
+    assert "마지막 단계 점수 대상 시세 확인: 0/52 (--require-market 기준, 안내 제외)" in text
     assert "1단계 점수 대상 시세 1개 이상 확인 0/52 (전세가율 0, 보증보험 0, 선순위 0) · 최우선변제 안내 0/52" in text
     assert "2단계 점수 대상 시세 1개 이상 확인 0/52 (전세가율 0, 보증보험 0, 선순위 0) · 최우선변제 안내 18/52" in text
 
@@ -138,6 +139,7 @@ def test_market_coverage_counts_cases_per_stage_not_passes(client):
                            [], require_market=True)
     assert code == 1 and "Y 2단계: HTTP 502" in text
     assert "시세 항목을 하나라도 확인한 사례: 1/2" in text
+    assert "마지막 단계 점수 대상 시세 확인: 1/2" in text
     assert "1단계 점수 대상 시세 1개 이상 확인 2/2 (전세가율 2, 보증보험 2, 선순위 0)" in text
     assert "2단계 점수 대상 시세 1개 이상 확인 0/1" in text
 

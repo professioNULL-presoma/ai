@@ -23,7 +23,7 @@ python -m scripts.market_report ../market-output
 python scripts/integration_check.py --limit 0 --require-market --market-summary
 ```
 
-- 1단계와 2단계의 전세가율·보증보험·선순위 중 한 항목이라도 확인된 사례 수를 각각 본다. 최우선변제 안내는 점수에 들어가지 않는다. 기존 `--require-market`은 마지막 단계에 안내만 확인돼도 성공할 수 있다.
+- 1단계와 2단계의 전세가율·보증보험·선순위 중 한 항목이라도 확인된 사례 수를 각각 본다. 최우선변제 안내는 점수에 들어가지 않는다. `--require-market`은 "마지막 단계 점수 대상 시세 확인"이 0이면 실패한다. "시세 항목을 하나라도 확인한 사례"는 안내를 포함한 합계라 18/52여도 실패할 수 있다.
 - `juso invalid_input`은 외부 조회 전 제외된 입력이다. 원본 주소 끝에 붙은 `[법정동 지번]`은 검색어에 넣지 않고 단일 응답의 법정동·산 여부·본번·부번과 대조한다. 대괄호를 일괄 삭제하지 않는다. 숫자가 든 건물명은 검색 결과의 건물명과 일치해야 한다.
 - `received`는 페이지 수신이다. 두 단계에서 같은 사례를 조회할 수 있어 이벤트 합계로 계약 수를 계산할 수 없다. 오피스텔은 공동주택가격을 조회하지 않는다.
 - [건축HUB](https://www.data.go.kr/data/15134735/openapi.do) `getBrHsprcInfo`는 정상 0행이면 `no_rows`, 응답 행이 있는데 적용할 수 없으면 `no_match`와 대표 사유 한 개를 남긴다. 예를 들어 `unit_id_mismatch`는 전유부 관리번호 불일치, `year_mismatch`는 기준연도 불일치, `missing_price_fields`는 기준일 또는 가격 누락이다. 과거 가격으로 대신하지 않는다. 선순위 비율에는 공시가격 외에 근저당과 타 임차인 보증금 확인도 필요하다.

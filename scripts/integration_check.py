@@ -290,14 +290,15 @@ def report(results: list[dict], log_problems: list[str], *, require_market: bool
             lines.append(_market_coverage(stage, cases))
     lines.append("각 사례의 마지막 단계 기준 (최우선변제 안내 포함)")
     lines.append(f"시세 항목을 하나라도 확인한 사례: {with_market}/{total}")
+    scored_last = sum(bool(_checked_market_ids(r["stages"][-1].response) & set(SCORED_MARKET_IDS)) for r in results)
+    lines.append(f"마지막 단계 점수 대상 시세 확인: {scored_last}/{total} (--require-market 기준, 안내 제외)")
     if total and with_market == 0:
         msg = "시세 항목이 전부 확인 못 함 (market.run 미연결 또는 조회 실패)"
         if require_market:
             failures.append(msg)
         else:
             lines.append(f"경고: {msg}")
-    elif require_market and total and not any(
-            _checked_market_ids(r["stages"][-1].response) & set(SCORED_MARKET_IDS) for r in results):
+    elif require_market and total and scored_last == 0:
         # 최우선변제 안내는 보증금만으로 나오므로 시세 조회가 됐다는 증거가 아니다
         failures.append("점수 대상 시세 항목(전세가율·보증보험·선순위)을 확인한 사례가 없음")
     if notes:
