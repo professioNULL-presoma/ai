@@ -269,7 +269,7 @@ def test_check_keeps_known_lease_amounts_when_another_is_unreadable(client, monk
     assert "_tenant_deposit_subtotal" not in response.text
 
 
-@pytest.mark.parametrize("amount", [False, True, -1, "0", 1.5])
+@pytest.mark.parametrize("amount", [False, True, -1, "0", "50000000", 1.5, 50_000_000.0])
 def test_check_rejects_non_won_other_deposits_before_lookups(client, monkeypatch, amount):
     monkeypatch.setattr(market, "load_snapshot", lambda *_a, **_k: pytest.fail("외부 조회"))
     response = client.post("/check", json=dict(REQ.model_dump(mode="json"), other_deposits=amount))

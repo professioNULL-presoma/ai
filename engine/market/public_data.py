@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 _BASE = "https://apis.data.go.kr/1613000/"
 _HUB = _BASE + "BldRgstHubService/"
+_SERVICE_ERRORS = {"01", "04", "05", "10", "12", "20", "22", "23", "29", "30", "31"}
 _SALES = {
     "아파트": ("AptTradeDev", "aptNm"),
     "다세대주택": ("RHTrade2", "mhouseNm"),
@@ -153,8 +154,12 @@ def _read_pages(fetch: _Fetch, url: str, params: _Row) -> Iterator[_Row]:
         code = root.findtext("header/resultCode")
         if code is None and root.find("cmmMsgHeader") is None:
             raise ValueError
-        if code not in {"00", "000", "0000"}:
-            _LOG.info("market api=%s outcome=service_error", url.rsplit("/", 1)[-1])
+        if code not in {"00", "000", "0000"} or root.find("cmmMsgHeader") is not None:
+            # HTTP 상태와 공공데이터포털의 XML 오류 코드는 별개다. 메시지나 원문은 남기지 않는다.
+            codes = root.findall("header/resultCode") + root.findall("cmmMsgHeader/returnReasonCode")
+            reason = (codes[0].text or "").strip() if len(codes) == 1 else None
+            _LOG.info("market api=%s outcome=service_error reason=%s", url.rsplit("/", 1)[-1],
+                      reason if reason in _SERVICE_ERRORS else "unknown")
             raise OSError
         count = int(root.findtext("body/totalCount", ""))
         if count < 0 or (total is not None and count != total):
@@ -207,12 +212,21 @@ def _name_matches(row: _Row, name: str) -> bool:
     return not name or not reported or reported == name.replace(" ", "")
 
 
+def _no_unit(reason: str) -> None:
+    # 행별로 기록하지 않는다. 요청·응답의 값 대신 대조가 중단된 단계만 남긴다.
+    _LOG.info("market api=getBrExposPubuseAreaInfo outcome=no_unique_unit reason=%s", reason)
+
+
 def _unit(rows: Iterable[_Row], lot: _Row, address: "Address") -> _Row | None:
     # 동을 생략한 경우 같은 필지에 별도 동 표기가 섞이면 하나로 단정하지 않는다.
     match = None
     labels = set()
+    same_lot = same_dong = False
     for row in rows:
-        if (not _same_lot(row, lot) or row.get("exposPubuseGbCd") != "1"
+        if not _same_lot(row, lot):
+            continue
+        same_lot = True
+        if (row.get("exposPubuseGbCd") != "1"
                 or row.get("regstrKindCd") != "4" or row.get("mainAtchGbCd") != "0"
                 or row.get("regstrGbCd", "2") != "2"):
             continue
@@ -220,27 +234,36 @@ def _unit(rows: Iterable[_Row], lot: _Row, address: "Address") -> _Row | None:
         labels.add(dong)
         if address.dong and _label(dong, "동") != address.dong:
             continue
+        same_dong = True
         if _label(row.get("hoNm", ""), "호") != address.ho:
             continue
         if match is not None:
-            return None
+            if not address.dong and len(labels) > 1:
+                return _no_unit("ambiguous_dong")
+            return _no_unit("duplicate_unit")
         match = row
-    if not match or (not address.dong and len(labels) != 1):
-        return None
+    if not match:
+        if not same_lot:
+            return _no_unit("lot_mismatch")
+        if not labels:
+            return _no_unit("ineligible_unit")
+        return _no_unit("ho_mismatch" if same_dong else "dong_mismatch")
+    if not address.dong and len(labels) != 1:
+        return _no_unit("ambiguous_dong")
     unit = match
     if not _name_matches(unit, address.building_name):
-        return None
+        return _no_unit("building_mismatch")
     requested = getattr(address, "requested_building", "").replace(" ", "")
     requested_floor = getattr(address, "floor", None)
     if requested_floor:
         floor = unit.get("flrNo", "")
         if (not re.fullmatch(r"[0-9]+", floor) or int(floor) != int(requested_floor)
                 or int(floor) == 0 or unit.get("flrGbCdNm") not in (None, "", "지상")):
-            return None
+            return _no_unit("floor_mismatch")
     road = _road(getattr(address, "road_address", ""))
     hub_road = _road(unit.get("newPlatPlc", ""))
     if road and hub_road and road != hub_road:
-        return None
+        return _no_unit("road_mismatch")
     if not address.dong and unit.get("dongNm"):
         # 일부 대장은 동 칸에 건물명 전체를 넣는다. 별도 동번호는 추정하지 않는다.
         if (not requested or requested != unit["dongNm"].replace(" ", "")
@@ -249,14 +272,14 @@ def _unit(rows: Iterable[_Row], lot: _Row, address: "Address") -> _Row | None:
                 or unit.get("flrGbCdNm") != "지상"
                 or any(v and v.replace(" ", "") != requested
                        for v in (address.building_name, unit.get("bldNm")))):
-            return None
+            return _no_unit("unverified_dong")
         if not unit.get("bldNm"):
             unit = dict(unit, bldNm=unit["dongNm"])
     name = address.building_name or unit.get("bldNm", "")
     if requested and requested != name.replace(" ", ""):
         # 다세대의 두 건물명이 모두 비었을 때만 표제부에서 입력한 이름을 재확인한다.
         if name or unit.get("mainPurpsCdNm") != "다세대주택":
-            return None
+            return _no_unit("requested_building_mismatch")
     return unit
 
 
@@ -397,6 +420,7 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
     exact: list[_Trade] = []
     nearby: list[_Trade] = []
     uncertain = False
+    unconfirmed_type = False
     month = day.replace(day=1)
     for months in range(1, windows[-1] + 1):
         params = {"LAWD_CD": address.adm_cd[:5], "DEAL_YMD": month.strftime("%Y%m")}
@@ -432,6 +456,7 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
             kind = row.get("houseType")
             if service == "RHTrade2" and kind not in ("연립주택", "다세대주택", "연립", "다세대"):
                 uncertain = True
+                unconfirmed_type = True
                 continue
             if kind and kind not in (use, use.removesuffix("주택")):
                 continue
@@ -467,7 +492,10 @@ def _trades(fetch: _Fetch, address: "Address", day: date, use: str, result: Snap
             _LOG.info("market api=%s months=%d outcome=no_match", service, months)
         month = (month - timedelta(days=1)).replace(day=1)
     if uncertain:
+        if unconfirmed_type:
+            _LOG.info("market api=getRTMSDataSvcRHTrade2 outcome=unconfirmed_house_type")
         return result
+    _LOG.info("market api=getRTMSDataSvc%s outcome=confirmed_zero_trades", service)
     return replace(result, market_no_match=True, market_months=windows[-1],
                    market_source=f"{result.market_source}({windows[-1]}개월 · 전용면적 ±10% 내 비교 거래 0건)")
 
@@ -556,10 +584,16 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
             return _house(address, as_of, lot, fetch, individual_fetch, max_months=windows[-1])
         # 전유부가 있는데 호실이 불분명한 경우에는 일반대장 가격으로 대체하지 않는다.
         unit = _unit(chain((first,), rows), lot, address)
-        if not unit or not unit.get("mgmBldrgstPk"):
-            _LOG.info("market api=getBrExposPubuseAreaInfo outcome=no_unique_unit")
+        if not unit:
             return result
-        area = _area(unit["area"])
+        if not unit.get("mgmBldrgstPk"):
+            _no_unit("missing_unit_id")
+            return result
+        try:
+            area = _area(unit["area"])
+        except _UNREADABLE:
+            _LOG.info("market api=getBrExposPubuseAreaInfo outcome=invalid_response reason=invalid_area")
+            raise
         use = unit["mainPurpsCdNm"]
         result = replace(result, building_status="checked", building_use=use, area_m2=area)
     except _UNAVAILABLE:
@@ -567,6 +601,7 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
     except _UNREADABLE:
         return replace(result, building_status="unreadable")
     if use not in _SALES:
+        _LOG.info("market api=getBrExposPubuseAreaInfo outcome=unsupported_use")
         return result
     building = address.building_name or unit.get("bldNm", "")
     road = _road(getattr(address, "road_address", "")) or _road(unit.get("newPlatPlc", ""))

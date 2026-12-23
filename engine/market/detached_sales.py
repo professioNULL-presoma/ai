@@ -110,4 +110,7 @@ def lookup(address: "Address", as_of: date, *, house_type: str, total_area_m2: D
     except _UNREADABLE:
         return DetachedSales(status="unreadable")
     # 최대 기간을 모두 대조해 0건을 확정한 경우만 참고 가격으로 연결한다.
-    return DetachedSales() if uncertain else DetachedSales(months=windows[-1])
+    if uncertain:
+        return DetachedSales()
+    _LOG.info("market api=getRTMSDataSvcSHTrade outcome=confirmed_zero_trades")
+    return DetachedSales(months=windows[-1])
