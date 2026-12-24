@@ -67,11 +67,34 @@ def test_only_the_requested_unit_can_supply_debt(client, monkeypatch, loan, amou
 
 
 @pytest.mark.parametrize("detail", [
-    "4층 301호", "0301호", "101동 301호", "301호 302호", "301", "",
+    "4층 301호", "0301호", "301호 302호", "301", "", "제3층 [가상동 301]",
+    "샘플빌 301단지 [가상동 301-1 외 2필지]", "제101동 제102동 제301호",
+    "지하 제3층 제301호", "3층 301 1호", "B- 301호", "301호 [제302호]",
+    "제101동 제4층 제301호 [가상동 101 외 1필지]", "301호 [가상동 101] 302호",
+    "샘플빌 101 301호", "A101 301호", "샘플빌 B1 301호", "제○○○호 301호",
+    "301호 [제302호 가상동 101]", "301호 [제4층 가상동 101]", "(지하) 301호",
+    "101동 301호 [제102동 가상동 101]", "(가동) 나동 301호",
 ])
 def test_inconsistent_or_unclear_address(client, monkeypatch, detail):
     result, items = check(client, monkeypatch, pdf(LOAN), detail=detail)
     assert_held(result, items)
+
+
+@pytest.mark.parametrize("detail", [
+    "101동 301호", "제101동 제3층 제301호", "A동 3층301호", "가동 301호",
+    "샘플빌 2단지 제101동 제3층 제301호 [가상동 101-1 외 2필지]",
+    "샘플빌(가상동) 제3층 제301호 [가상구 가상동 101-1]", "제3층제301호 [외 2필지]",
+    "샘플빌101 제301호 (가상동, 샘플빌101)",
+])
+def test_masked_title_does_not_require_dong_or_address_search(client, monkeypatch, detail):
+    result, items = check(client, monkeypatch, pdf(LOAN), detail=detail, mode="timeout")
+    assert items["prior_mortgage"].value == 120_000_000
+    assert items["prior_mortgage"].passed is False
+    assert result.grade is not None and "동은 직접 대조" in result.notice
+    assert items["senior_debt_ratio"].passed is None
+    wrong, items = check(client, monkeypatch, pdf(LOAN, unit="302"), detail=detail, mode="timeout")
+    assert_held(wrong, items)
+    assert "호수가 다릅니다" in wrong.notice
 
 
 @pytest.mark.parametrize("mode", ["no_result", "ambiguous", "timeout"])
@@ -126,6 +149,10 @@ def test_compare_dong_only_when_structured_in_title():
     assert registry_unit_issue(BASE + " 제101동 제3층 제301호", doc) is None
     assert registry_unit_issue(BASE + " 102동 301호", doc)
     assert registry_unit_issue(BASE + " 301호", doc)
+    assert registry_unit_issue("샘플빌 제102동 제3층 제301호 [가상동 1 외 2필지]", doc)
+    assert registry_unit_issue("샘플빌 제101동 제3층 제301호 [가상동 1 외 2필지]", doc) is None
+    assert registry_unit_issue("제101동 제3층 제301호", doc)
+    assert registry_unit_issue("제101동 제3층 제301호 [가상동 1]", doc) is None
 
 
 def test_transfer_window_applies_only_to_the_matching_pdf(client, monkeypatch):

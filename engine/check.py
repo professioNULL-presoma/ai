@@ -105,7 +105,7 @@ def build_response(
                   f"점수 대상 {s.checked + s.missing}개 중 {s.checked}개를 확인했고 {s.passed}개가 기준을 통과했습니다. "
                   "입력 주소와 등기부의 소재지, 동·층·호를 확인한 뒤 다시 시도해 주세요.")
     elif g is not None:
-        notice += " 건물 주소의 일치 여부는 자동으로 확인하지 않습니다. 등기부의 소재지를 직접 대조해 주세요."
+        notice += " 층·호만으로는 같은 건물인지 확인할 수 없습니다. 등기부의 소재지와 동은 직접 대조해 주세요."
     viewed = facts.viewed_on
     if viewed and (req.contract_date - viewed).days > STALE_REGISTRY_DAYS:
         notice += (f" 등기부 열람일({viewed})이 계약일보다 {STALE_REGISTRY_DAYS}일 넘게 앞서 있습니다."
