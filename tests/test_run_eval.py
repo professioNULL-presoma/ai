@@ -151,6 +151,17 @@ def test_record_and_carry_cause(tmp_path):
     assert carried["F02"] == "기준선 오류"
     assert json.loads((second / "summary.json").read_text(encoding="utf-8"))["previous"] == "20000101-000000"
 
+    # 다른 시나리오 실행은 원인 메모와 비교 대상을 이어받지 않는다
+    second.rename(runs / "20000102-000000")
+    summary, cases = run_eval.run(answers, user_checks="all_pass")
+    other = run_eval.record(summary, cases, runs)
+    carried = {r["case_id"]: r["cause"] for r in csv.DictReader((other / "cases.csv").open(encoding="utf-8-sig"))}
+    assert not any(carried.values())
+    assert json.loads((other / "summary.json").read_text(encoding="utf-8"))["previous"] is None
+    # 같은 시나리오로 돌아오면 마지막 비움 실행을 찾는다
+    other.rename(runs / "20000103-000000")
+    assert run_eval._previous(runs)[0]["run"] == "20000102-000000"
+
 
 def test_registry_pdf_missing_file_is_missing(tmp_path):
     answers = tmp_path / "answers.csv"

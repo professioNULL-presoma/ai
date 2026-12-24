@@ -6,8 +6,9 @@
     다른 임차인 보증금 합계: other_deposits(원), 미확인은 빈칸. 0은 확인한 0원
     항목 정답: 항목 id 칸에 true/false. 모르면 빈칸
 
-사용자 체크 4개는 평가에서 항상 비운다. 평가에는 사용자가 없고, HUG 임대인 사고 이력은
-피해 라벨 기준과 겹쳐 정답을 미리 알려 주는 셈이 되기 때문이다.
+사용자 체크 4개는 기본으로 비운다. 평가에는 사용자가 없고, HUG 임대인 사고 이력은
+피해 라벨 기준과 겹쳐 정답을 미리 알려 주는 셈이 되기 때문이다. --user-checks all_pass에서만
+4개 모두 기준 통과로 가정한다.
 
 사용:
     python eval/run_eval.py                                   # 가상 정답셋 (eval/answers.csv)
@@ -258,12 +259,20 @@ def _git_commit() -> str:
         return "unknown"
 
 
-def _previous(runs: Path) -> tuple[dict | None, dict[str, str]]:
+def _scenario(summary: dict | None) -> str:
+    # 시나리오 기록이 없는 예전 실행은 비움으로 본다.
+    return (summary or {}).get("user_checks", USER_SCENARIOS["none"])
+
+
+def _previous(runs: Path, scenario: str = USER_SCENARIOS["none"]) -> tuple[dict | None, dict[str, str]]:
+    """같은 사용자 체크 시나리오의 마지막 실행만 비교하고 원인 메모를 이어받는다."""
     done = sorted(p for p in runs.glob("*/summary.json")) if runs.is_dir() else []
-    if not done:
+    for last in reversed(done):
+        summary = json.loads(last.read_text(encoding="utf-8")) | {"run": last.parent.name}
+        if _scenario(summary) == scenario:
+            break
+    else:
         return None, {}
-    last = done[-1]
-    summary = json.loads(last.read_text(encoding="utf-8")) | {"run": last.parent.name}
     causes = {}
     cases_csv = last.parent / "cases.csv"
     if cases_csv.is_file():
@@ -307,7 +316,7 @@ def run(answers: Path, *, split: str | None = None, cfg: ScoringConfig = DEFAULT
 
 
 def record(summary: dict, cases: list[CaseResult], runs: Path) -> Path:
-    prev, causes = _previous(runs)
+    prev, causes = _previous(runs, _scenario(summary))
     for c in cases:
         if c.result in ("오판", "근거 부족") and c.case_id in causes:
             c.cause = causes[c.case_id]
@@ -336,9 +345,9 @@ def report(summary: dict, cases: list[CaseResult], prev: dict | None) -> str:
     m = summary["metrics"]
     pm = (prev or {}).get("metrics", {})
     lines = [f"정답셋 {summary['answers']} · {summary['split']} · {m['cases']}건 · 엔진 {summary['engine_version']}",
-             f"사용자 체크 {summary.get('user_checks', USER_SCENARIOS['none'])}"]
+             f"사용자 체크 {_scenario(summary)}"]
     # 시나리오가 다른 실행끼리는 증감을 비교하지 않는다. 예전 기록은 비움으로 본다.
-    if (prev or {}).get("user_checks", USER_SCENARIOS["none"]) != summary.get("user_checks", USER_SCENARIOS["none"]):
+    if _scenario(prev) != _scenario(summary):
         pm = {}
     for key, label in [
         ("grade_agreement", "등급 일치율"), ("damage_recall", "피해 재현율 (주의 이상)"),
@@ -383,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
     summary, cases = run(answers, split=a.split, max_months=months, review_ratios=a.review_ratios,
                          user_checks=a.user_checks)
     runs = answers.parent / "runs"
-    prev, _ = _previous(runs)
+    prev, _ = _previous(runs, _scenario(summary))
     if not a.no_record:
         out = record(summary, cases, runs)
         print(f"기록: {out.relative_to(ROOT) if out.is_relative_to(ROOT) else out}")
