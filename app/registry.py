@@ -429,8 +429,48 @@ def _viewed_on(pages):
     return dates.pop().isoformat() if len(dates) == 1 else None
 
 
-def _parse_grid(sheets):
+def _grid_title(sheets):
     title = _title(_sections([text for text, _ in sheets])["표제부"])
+    if not title:
+        return None
+    # 한 줄로 펼친 건물 전체 층수와 비고의 문서 번호가 호실로 섞이지 않게 한다.
+    units = set()
+    has_building_sections = False
+    for page, (text, tables) in enumerate(sheets, 1):
+        if re.search(r"(?:1동의건물|전유부분의건물)의표시", "".join(text.split())):
+            has_building_sections = True
+        for table in tables:
+            heading = "".join((table[0][0] or "").split())
+            if "1동의건물의표시" in heading:
+                has_building_sections = True
+            if "전유부분의건물의표시" not in heading:
+                continue
+            has_building_sections = True
+            for index, row in enumerate(table):
+                cells = ["".join((v or "").split()) for v in row]
+                if "건물번호" not in cells:
+                    continue
+                column = cells.index("건물번호")
+                for values in table[index + 1:]:
+                    if not re.fullmatch(r"\d+(?:\(전\d+\))?", "".join((values[0] or "").split())):
+                        break
+                    value = "".join((values[column] or "").split()) if column < len(values) else ""
+                    units.add(value)
+                    title["page"] = page
+                break
+    if not has_building_sections:
+        return title
+    title.update(floor=None, unit=None)
+    if len(units) == 1:
+        # 문자 접두·접미사와 앞자리 0을 보존한다. 호수로 층을 추측하지 않는다.
+        match = re.fullmatch(r"(?:제?(\d{1,3})층)?제?((?:[가-힣A-Za-z]-?)?\d{1,5}[가-힣A-Za-z]?)호", units.pop())
+        if match:
+            title.update(floor=int(match[1]) if match[1] else None, unit=match[2])
+    return title
+
+
+def _parse_grid(sheets):
+    title = _grid_title(sheets)
     rows = _grid_rows(sheets)
     return dict(status="parsed" if title else "partial", title=title,
                 viewed_on=_viewed_on(text for text, _ in sheets),
