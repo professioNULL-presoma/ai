@@ -344,12 +344,14 @@ python eval/run_eval.py                       # 가상 정답셋 5건 (eval/answ
 python eval/run_eval.py --split 시험           # 개발 / 시험 중 하나만
 python eval/run_eval.py --no-record           # 기록 없이 보기만
 python eval/run_eval.py --answers eval/private/answers.csv --split 개발   # 로컬 등기 자료, 시세 외부 조회 없음
+python eval/run_eval.py --answers eval/private/answers.csv --split 개발 --user-checks all_pass   # 사용자 체크 4개 통과 가정
 ```
 
 - 정답 파일 한 줄이 매물 하나다: `case_id`, `label`(피해/정상/불확실), `answer_grade`, `answer_source`, `split`, 입력(`fixture` 또는 `address`·`deposit`·`monthly_rent`·`contract_date`·`registry_pdf`), 항목 id별 정답(`true`/`false`/빈칸)
-- 지표: 등급 일치율, 피해 재현율(주의 이상), 정상 오경보율, 항목 일치율, 자동 확인 7개 미확인 비율. 재현율·오경보율은 자료 부족으로 확인 필요가 된 매물을 뺀 값도 함께 낸다
+- 지표: 등급 일치율, 피해 재현율(주의 이상), 정상 오경보율, 항목 일치율, 자동 확인 7개 미확인 비율. 재현율·오경보율은 근거 부족 제외 값도 함께 낸다. 분모는 전체 피해·정상 건수 그대로이고 분자에서만 자료 부족으로 확인 필요가 된 경보를 뺀다
 - 틀린 결과는 **오판**(근거를 갖고 틀림)과 **근거 부족**(자료가 없어 확인 필요)으로 나눠 센다. 항목도 틀림과 확인 못 함을 나눈다
-- 사용자 체크 4개는 평가에서 항상 비운다. 평가에는 사용자가 없고, HUG 임대인 사고 이력은 피해 라벨 기준과 겹치기 때문이다
+- 사용자 체크 4개는 평가에서 기본으로 비운다. 평가에는 사용자가 없고, HUG 임대인 사고 이력은 피해 라벨 기준과 겹치기 때문이다
+- `--user-checks all_pass`는 4개 모두 기준 통과(true)로 답했다고 가정한다. 비우면 11개 중 4개가 늘 미확인이라 등급 기준(확인 비율 50%)에 닿기 어려워서, 엔진 규칙이 정상·피해를 얼마나 가르는지 따로 보려는 용도다. 피해 사례에도 유리한 가정이므로 피해 재현율은 사용자 체크가 아무것도 잡지 못했을 때의 값으로 읽는다. 시나리오가 다른 실행끼리는 증감을 비교하지 않는다
 - 실행마다 정답 파일 옆 `runs/<시각>/`에 `summary.json`(지표, 엔진 버전, 설정, 커밋, 정답 파일 해시)과 `cases.csv`가 남는다. `cases.csv`의 `cause`에 원인(추출 오류 / 기준선 오류 / 누락 항목 / 예외)을 적으면 다음 실행에서 같은 매물에 이어진다
 - 가상 예시를 제외한 허가된 표본에만 [시세 조회와 검토 기준](docs/market_integration.md)을 선택할 수 있다. `--live-market`은 주소를 외부 API로 보내므로 대상과 권한을 먼저 확인한다.
 - 실제 정답셋(주소·사건번호·등기부)은 `eval/private/`에만 두고 커밋하지 않는다. `eval/runs/`도 커밋하지 않는다
