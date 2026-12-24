@@ -121,6 +121,33 @@ def test_disagreeing_rows_are_not_selected(remote, change):
     assert len(remote.calls) == 1
 
 
+@pytest.mark.parametrize("value,reason", [
+    ("39.6588", "matched"), ("39.6501", "matched"), ("39.6699", "matched"),
+    ("39.65", "no_match"), ("39.67", "no_match"), ("39.6701", "no_match"),
+])
+def test_area_difference_must_be_less_than_one_hundredth(remote, value, reason):
+    remote.queue = [page(dict(ROW, prvuseAr=value))]
+    assert lookup().reason == reason
+
+
+def test_nearby_areas_do_not_collapse_distinct_candidates(remote):
+    near = dict(ROW, prvuseAr="39.6588")
+    remote.queue = [page(near, ROW), page(ROW, near), page(near, dict(near, prvuseAr="39.65880"))]
+    assert lookup() == lookup() == vw.Candidate("conflict")
+    assert lookup().amount == 210_000_000
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"pageNo": "2"}, {"numOfRows": "0"}, {"resultMsg": "error"}, {"resultCode": "01"},
+    {"totalCount": "1"}, {"field": [ROW]}, {"totalCount": 0},
+])
+def test_empty_response_with_page_metadata(remote, change):
+    body = dict(pageNo="1", resultCode="", totalCount="0", numOfRows="100", resultMsg="")
+    remote.queue = [json.dumps({"response": {**body, **change}}).encode()]
+    assert lookup() == vw.Candidate("invalid_response" if change else "no_rows")
+    assert len(remote.calls) == 1
+
+
 @pytest.mark.parametrize("response,reason", [
     (b'{"response":{"totalCount":"0","resultCode":""}}', "no_rows"),
     (b'{"response":{"totalCount":"0"}}', "invalid_response"),

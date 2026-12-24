@@ -80,7 +80,9 @@ def _unique(pairs):
 def _read(text):
     # XML은 여러 행의 태그가 합쳐지거나 동명이 생략된다. JSON 배열의 경계를 보존한다.
     data = json.loads(text, object_pairs_hook=_unique, parse_float=Decimal)
-    if data == {"response": {"totalCount": "0", "resultCode": ""}}:
+    empty = {"totalCount": "0", "resultCode": ""}
+    paged = {**empty, "pageNo": "1", "numOfRows": "100", "resultMsg": ""}
+    if data in ({"response": empty}, {"response": paged}):
         return Candidate("no_rows")
     if not isinstance(data, dict) or set(data) != {"apartHousingPrices"}:
         raise ValueError
@@ -155,7 +157,8 @@ def _match(rows, params, address, area, building, dong):
                 or row.get("regstrSeCode", params["pnu"][10]) != params["pnu"][10]):
             return Candidate("no_match")
         block = _dong(row["dongNm"], building)
-        if (row["hoNm"] != address.ho or _area(row["prvuseAr"]) != area
+        unit_area = _area(row["prvuseAr"])
+        if (row["hoNm"] != address.ho or abs(unit_area - area) >= Decimal("0.01")
                 or (address.floor and row["floorNm"] != address.floor)):
             continue
         if _building(row["aphusNm"], address) != building:
@@ -174,7 +177,8 @@ def _match(rows, params, address, area, building, dong):
         if updated < standard or row["pblntfPc"].startswith("0"):
             raise ValueError
         amount = _positive(re.sub(r"\.0{1,9}$", "", row["pblntfPc"]))
-        identities.add((row["aphusCode"], block, row["floorNm"], amount))
+        # 두 출처의 자릿수 차이만 허용한다. 응답끼리 면적이 다르면 같은 후보로 합치지 않는다.
+        identities.add((row["aphusCode"], block, row["floorNm"], unit_area, amount))
         if len(stamp) == 10:
             updates.append(updated)
     if not identities:
