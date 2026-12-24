@@ -1,11 +1,11 @@
 """가상 필지와 가상 브이월드 응답만 사용한다."""
 import asyncio
+import json
 import logging
 from datetime import date
 from decimal import Decimal
 from time import monotonic
 from types import SimpleNamespace
-from xml.etree import ElementTree as ET
 
 import httpx
 import pytest
@@ -20,14 +20,9 @@ ROW = dict(pnu="9999910100100070002", stdrYear="2026", stdrMt="01", dongNm="101"
 DAY = date(2026, 11, 20)
 
 
-def xml(*rows):
-    root = ET.fromstring(f"<response><pageNo>1</pageNo><numOfRows>100</numOfRows>"
-                         f"<totalCount>{len(rows)}</totalCount><fields/></response>")
-    for row in rows:
-        field = ET.SubElement(root.find("fields"), "field")
-        for name, value in row.items():
-            ET.SubElement(field, name).text = value
-    return ET.tostring(root, encoding="utf-8")
+def page(*rows, **meta):
+    body = dict(pageNo="1", numOfRows="100", totalCount=str(len(rows)), resultCode="", resultMsg="", field=rows)
+    return json.dumps({"apartHousingPrices": {**body, **meta}}).encode()
 
 
 @pytest.fixture(autouse=True)
@@ -58,41 +53,54 @@ def lookup(unit=UNIT, day=DAY, **kw):
 def test_exact_duplicates_preserve_unit_and_ignore_update_as_publication_date(remote, caplog):
     caplog.set_level(logging.DEBUG)
     newer = dict(ROW, lastUpdtDt="2026-11-20", pblntfPc="210,000,000.00")
-    remote.queue = [xml(newer, ROW, newer), xml(ROW, newer), xml(newer)]
+    remote.queue = [page(newer, ROW, newer), page(ROW, newer), page(newer)]
     assert lookup() == vw.Candidate("matched", 210_000_000, date(2026, 1, 1), DAY)
     assert lookup(day=date(2026, 10, 1)).updated == DAY
     assert lookup(day=date(2026, 10, 1)).amount == 210_000_000
     req = remote.calls[0]
     assert str(req.url).split("?")[0] == vw._URL
-    assert dict(req.url.params) == dict(pnu=ROW["pnu"], stdrYear="2026", dongNm="101", hoNm="0301",
-                                        domain="demo.invalid", key="key-marker+/=", format="xml",
+    assert dict(req.url.params) == dict(pnu=ROW["pnu"], stdrYear="2026", hoNm="0301",
+                                        domain="demo.invalid", key="key-marker+/=", format="json",
                                         numOfRows="100", pageNo="1")
     assert not any(s in caplog.text for s in ("key-marker", ROW["pnu"], "demo.invalid", "0301"))
     logging.getLogger("httpcore.http11").debug("unrelated-marker")
     assert "unrelated-marker" in caplog.text
 
 
-@pytest.mark.parametrize("dong,name,query", [
-    (None, "", None), ("", "", None), ("가", "가동", "가"), ("b동", "B동", "B"), ("1", "1동", "1"),
+@pytest.mark.parametrize("dong,name", [
+    (None, ""), ("", ""), ("가", "가동"), ("b동", "B동"), ("1", "1동"), ("햇살마루", "햇살마루"),
+    ("North", "NORTH동"), ("1", "가상공동주택1동"), ("1동", "가상공동주택1"), (None, "햇살마루"),
 ])
-def test_unit_without_floor_and_optional_dong(remote, dong, name, query):
+def test_optional_floor_and_block_aliases(remote, dong, name):
     unit = SimpleNamespace(**{**vars(UNIT), "dong": dong, "floor": None})
     row = dict(ROW, dongNm=name, aphusNm="가상 공동주택 (7-2)")
-    remote.queue = [xml(row), xml(row, dict(row, floorNm="4")), xml(dict(row, dongNm="" if name else "1동")),
-                    xml(dict(row, aphusNm="가상공동주택(7-3)")), xml({k: v for k, v in row.items() if k != "dongNm"})]
+    remote.queue = [page(row, row), page(row, dict(row, floorNm="4")), page(dict(row, aphusNm="가상공동주택(7-3)")),
+                    page({k: v for k, v in row.items() if k != "dongNm"})]
     assert lookup(unit).amount == 210_000_000
-    assert remote.calls[0].url.params.get("dongNm") == query
+    assert "dongNm" not in remote.calls[0].url.params
     assert lookup(unit).reason == "conflict"
     assert lookup(unit).reason == "no_match"
-    assert lookup(unit).reason == "no_match"
     assert lookup(unit).reason == "invalid_response"
+
+
+def test_block_evidence_and_distinct_units(remote):
+    unknown = SimpleNamespace(**{**vars(UNIT), "dong": None})
+    other = dict(ROW, dongNm="다른건물101동")
+    alias = dict(ROW, dongNm="가상공동주택101동", prvuseAr=39.66, pblntfPc=210000000)
+    remote.queue = [page(other), page(dict(ROW, dongNm="")), page(ROW, other), page(other, ROW),
+                    page(ROW, alias), page(ROW, dict(ROW, hoNm="0302"), dict(other, prvuseAr="39.67"))]
+    assert lookup().reason == "no_match"
+    assert lookup().reason == "no_match"
+    assert lookup().amount is None
+    assert lookup(unknown).reason == "conflict"
+    assert lookup().amount == lookup().amount == 210_000_000
 
 
 @pytest.mark.parametrize("day,year", [(date(2021, 4, 29), "2020"), (date(2021, 4, 30), "2021")])
 def test_publication_cutoff_and_batch_update(remote, day, year):
     row = dict(ROW, stdrYear=year, lastUpdtDt="2024-03")
-    remote.queue = [xml(row), xml(dict(row, stdrYear="2022")), xml(dict(row, stdrMt="06")),
-                    xml(row, dict(row, lastUpdtDt="2024-04", pblntfPc="210000001"))]
+    remote.queue = [page(row), page(dict(row, stdrYear="2022")), page(dict(row, stdrMt="06")),
+                    page(row, dict(row, lastUpdtDt="2024-04", pblntfPc="210000001"))]
     assert lookup(day=day, batch=True) == vw.Candidate("matched", 210_000_000, date(int(year), 1, 1))
     assert remote.calls[0].url.params["stdrYear"] == year
     assert lookup(day=day).reason == "no_match"
@@ -106,42 +114,39 @@ def test_publication_cutoff_and_batch_update(remote, day, year):
     dict(aphusCode="A2"), dict(pblntfPc="210000001"), dict(ldCode="9999910101"), dict(regstrSeCode="2"),
 ])
 def test_disagreeing_rows_are_not_selected(remote, change):
-    remote.queue = [xml(ROW, dict(ROW, **change))]
+    changed = dict(ROW, **change)
+    rows = (ROW, changed) if change.keys() <= {"aphusCode", "pblntfPc"} else (changed,)
+    remote.queue = [page(*rows)]
     assert lookup().reason in {"no_match", "conflict"}
     assert len(remote.calls) == 1
 
 
 @pytest.mark.parametrize("response,reason", [
     (b'{"response":{"totalCount":"0","resultCode":""}}', "no_rows"),
-    (b"<response><resultCode/><totalCount>0</totalCount></response>", "no_rows"),
     (b'{"response":{"totalCount":"0"}}', "invalid_response"),
     (b'{"response":{"totalCount":"1","resultCode":""}}', "invalid_response"),
     (b'{"response":{"totalCount":"0","resultCode":"INCORRECT_KEY"}}', "invalid_response"),
     (b'{"response":{"totalCount":"0","resultCode":"","fields":[]}}', "invalid_response"),
     (b'{"response":{"totalCount":"1","totalCount":"0","resultCode":""}}', "invalid_response"),
     (b'{"data":{"response":{"totalCount":"0","resultCode":""}}}', "invalid_response"),
-    (b"<response><totalCount>0</totalCount></response>", "invalid_response"),
-    (b"<response><resultCode/><totalCount>1</totalCount></response>", "service_error"),
-    (xml(), "no_rows"), (403, "service_error"), (429, "service_error"), (302, "service_error"),
-    (b"<response><resultCode>INCORRECT_KEY</resultCode></response>", "service_error"),
-    (b"<response>", "invalid_response"), (b"<html/>", "invalid_response"),
-    (b"<!DOCTYPE response>" + xml(ROW), "invalid_response"), (b"x" * 1_000_001, "invalid_response"),
-    (xml(ROW).replace(b"<totalCount>1", b"<totalCount>2"), "invalid_response"),
-    (xml(ROW).replace(b"<hoNm>", b"<hoNm>0301</hoNm><hoNm>"), "invalid_response"),
-    (xml(dict(ROW, pblntfPc="0")), "invalid_response"),
-    (xml(dict(ROW, pblntfPc="0,000,001.00")), "invalid_response"),
-    (xml(dict(ROW, aphusNm="")), "invalid_response"),
-    (xml(ROW).replace(b"<fields>", b"<fields><error/>"), "invalid_response"),
-    (xml(ROW).replace(b"<field>", b'<field error="true">'), "invalid_response"),
-    (xml(ROW).replace(b"<hoNm>", b'<hoNm invalid="true">'), "invalid_response"),
-    (xml(ROW).replace(b"<response>", b"<response><resultMsg>INCORRECT_KEY</resultMsg>"), "service_error"),
-    (xml().replace(b"<fields />", b"<fields><error/></fields>"), "invalid_response"),
-    (xml(ROW).replace(b"</pageNo>", b"<error/></pageNo>"), "invalid_response"),
-    (xml(ROW).replace(b"</fields>", b"</fields><field><hoNm>302</hoNm></field>"), "invalid_response"),
-    (xml(dict(ROW, dongCode="extra")), "invalid_response"),
-    (xml(ROW).replace(b"<totalCount>1", b"<totalCount>101"), "incomplete_page"),
-    (xml(dict(ROW, lastUpdtDt="2026-02-30")), "invalid_response"),
-    (xml(dict(ROW, stdrMt="13")), "invalid_response"),
+    (b'{"response":{"totalCount":0,"resultCode":""}}', "invalid_response"),
+    (b"<response><resultCode/><totalCount>0</totalCount></response>", "invalid_response"),
+    (403, "service_error"), (429, "service_error"), (302, "service_error"),
+    (b"{", "invalid_response"), (b"x" * 1_000_001, "invalid_response"),
+    (page(ROW, resultCode="INCORRECT_KEY"), "service_error"),
+    (page(ROW, resultMsg="INCORRECT_KEY"), "service_error"),
+    (page(ROW, totalCount="2"), "invalid_response"), (page(ROW, pageNo="2"), "invalid_response"),
+    (page(ROW, totalCount="101"), "incomplete_page"), (page(ROW, field=ROW), "invalid_response"),
+    (page(ROW, error="bad"), "invalid_response"), (page(), "invalid_response"),
+    (page(ROW).replace(b'"hoNm":', b'"hoNm":"0302","hoNm":'), "invalid_response"),
+    (page(ROW).replace(b'apartHousingPrices', b'other'), "invalid_response"),
+    (page(dict(ROW, pblntfPc="0")), "invalid_response"),
+    (page(dict(ROW, pblntfPc="0,000,001.00")), "invalid_response"),
+    (page(dict(ROW, aphusNm="")), "invalid_response"),
+    (page(dict(ROW, dongNm=None)), "invalid_response"),
+    (page(dict(ROW, dongCode="extra")), "invalid_response"),
+    (page(dict(ROW, lastUpdtDt="2026-02-30")), "invalid_response"),
+    (page(dict(ROW, stdrMt="13")), "invalid_response"),
     (httpx.ConnectError("error-marker"), "network_error"),
 ])
 def test_no_retry_or_price_for_unconfirmed_result(remote, response, reason, caplog):
@@ -162,7 +167,7 @@ def test_retry_once_with_backoff_and_shared_budget(remote, monkeypatch, failure)
         clock[0] += delay
 
     monkeypatch.setattr(vw.asyncio, "sleep", wait)
-    remote.queue = [failure, xml(ROW), 503, 504]
+    remote.queue = [failure, page(ROW), 503, 504]
     assert lookup(deadline=5, batch=True).amount == 210_000_000
     assert [r.extensions["timeout"]["read"] for r in remote.calls] == [5, 4.75]
     assert lookup().reason == "transient_error"

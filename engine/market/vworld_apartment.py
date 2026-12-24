@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import re
-import xml.etree.ElementTree as ET
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
@@ -71,12 +70,6 @@ async def _get(params, limit):
             await response.aclose()
 
 
-def _check_children(node, tags):
-    if (node.attrib or (node.text or "").strip()
-            or any(c.attrib or c.tag not in tags or (c.tail or "").strip() for c in node)):
-        raise ValueError
-
-
 def _unique(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
@@ -85,47 +78,37 @@ def _unique(pairs):
 
 
 def _read(text):
-    if "<!DOCTYPE" in text.upper() or "\0" in text:
-        raise ValueError
-    # 확인된 축약형 0건만 별도로 허용한다. 가격은 XML에서만 읽는다.
-    if text.lstrip().startswith("{"):
-        data = json.loads(text, object_pairs_hook=_unique)
-        if data == {"response": {"totalCount": "0", "resultCode": ""}}:
-            return Candidate("no_rows")
-        raise ValueError
-    root = ET.fromstring(text)
-    if root.tag == "ExceptionReport" or root.find("exception") is not None:
-        return Candidate("service_error")
-    # 한 페이지를 전부 읽어야 가격을 대조할 수 있다. 구조 밖의 행·오류를 무시하지 않는다.
-    _check_children(root, {"resultCode", "resultMsg", "pageNo", "numOfRows", "totalCount", "fields"})
-    if (root.tag != "response" or len(root) != len({c.tag for c in root})
-            or any(len(c) for c in root if c.tag != "fields")):
-        raise ValueError
-    if {c.tag: c.text or "" for c in root} == {"totalCount": "0", "resultCode": ""}:
+    # XML은 여러 행의 태그가 합쳐지거나 동명이 생략된다. JSON 배열의 경계를 보존한다.
+    data = json.loads(text, object_pairs_hook=_unique, parse_float=Decimal)
+    if data == {"response": {"totalCount": "0", "resultCode": ""}}:
         return Candidate("no_rows")
-    if root.findtext("resultCode") not in (None, "00", "000", "0000") or root.findtext("resultMsg"):
+    if not isinstance(data, dict) or set(data) != {"apartHousingPrices"}:
+        raise ValueError
+    page = data["apartHousingPrices"]
+    keys = {"field", "totalCount", "pageNo", "numOfRows", "resultCode", "resultMsg"}
+    if not isinstance(page, dict) or page.keys() - keys:
+        raise ValueError
+    if page.get("resultCode", "") not in ("", "00", "000", "0000") or page.get("resultMsg", "") != "":
         return Candidate("service_error")
     for key in ("pageNo", "numOfRows", "totalCount"):
-        if not re.fullmatch(r"[0-9]+", root.findtext(key) or ""):
+        if not re.fullmatch(r"[1-9][0-9]*", str(page[key])):
             raise ValueError
-    count = int(root.findtext("totalCount"))
-    size = int(root.findtext("numOfRows"))
-    if root.findtext("pageNo") != "1" or not 1 <= size <= 100:
+    count, size = int(page["totalCount"]), int(page["numOfRows"])
+    if str(page["pageNo"]) != "1" or size > 100:
         raise ValueError
     if count > size:
         return Candidate("incomplete_page")
-    fields = root.find("fields")
-    if fields is None or len(fields) != count:
+    rows = page["field"]
+    if not isinstance(rows, list) or len(rows) != count:
         raise ValueError
-    _check_children(fields, {"field"})
-    if not count:
-        return Candidate("no_rows")
-    rows = []
-    for field in fields:
-        _check_children(field, _COLUMNS)
-        if any(len(child) for child in field):
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() - _COLUMNS:
             raise ValueError
-        rows.append(_unique([(child.tag, (child.text or "").strip()) for child in field]))
+        for key, value in row.items():
+            if key in ("prvuseAr", "pblntfPc") and type(value) in (int, Decimal):
+                row[key] = str(value)
+            elif not isinstance(value, str) and not (value is None and key == "spclLandNm"):
+                raise ValueError
     return rows
 
 
@@ -133,13 +116,22 @@ def _number(value):
     return isinstance(value, str) and bool(re.fullmatch(r"[0-9]{1,5}", value)) and int(value) > 0
 
 
-def _dong(value):
+def _dong(value, building):
     if value is None or value == "":
         return ""
-    match = re.fullmatch(r"([0-9]{1,5}|[A-Za-z가-힣])(?: *동)?", value)
-    if not match or match[1] in ("동", "제") or not match[1].strip("0"):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9A-Za-z가-힣 ]{1,50}", value):
         raise ValueError
-    return match[1].upper()
+    name = value.strip().removesuffix("동").rstrip().upper()
+    # 같은 건물명 바로 뒤의 숫자만 별칭으로 인정한다. 다른 단지의 끝 번호는 쓰지 않는다.
+    if _number(name):
+        return name
+    number = name.removeprefix(building.upper())
+    if _number(number):
+        return number
+    if (not re.fullmatch(r"[0-9A-Za-z가-힣]+", name) or name.isdigit()
+            or name in {"제", "동", "미상", "없음", "미확인", "NULL", "NONE"}):
+        raise ValueError
+    return name
 
 
 def _building(name, address):
@@ -150,20 +142,25 @@ def _building(name, address):
     return "".join(name.split()).removesuffix(f"({lot})")
 
 
-def _match(rows, params, address, area):
+def _match(rows, params, address, area, building, dong):
     identities, updates = set(), []
     standard = date(int(params["stdrYear"]), 1, 1)
     for row in rows:
-        if not all(row[k] for k in ("pnu", "stdrYear", "floorNm", "hoNm", "aphusCode", "aphusNm")):
+        if not all(row[k].strip() for k in ("pnu", "stdrYear", "floorNm", "hoNm", "aphusCode", "aphusNm")):
             raise ValueError
-        if not _number(row["floorNm"]):
+        if not _number(row["floorNm"]) or not _number(row["hoNm"]):
             raise ValueError
-        if (any(row[k] != params[k] for k in ("pnu", "stdrYear", "hoNm"))
-                or _dong(row["dongNm"]) != params.get("dongNm", "")
+        if (row["pnu"] != params["pnu"] or row["stdrYear"] != params["stdrYear"]
                 or row.get("ldCode", params["pnu"][:10]) != params["pnu"][:10]
-                or row.get("regstrSeCode", params["pnu"][10]) != params["pnu"][10]
-                or (address.floor and row["floorNm"] != address.floor) or _area(row["prvuseAr"]) != area
-                or _building(row["aphusNm"], address) != _building(address.building_name, address)):
+                or row.get("regstrSeCode", params["pnu"][10]) != params["pnu"][10]):
+            return Candidate("no_match")
+        block = _dong(row["dongNm"], building)
+        if (row["hoNm"] != address.ho or _area(row["prvuseAr"]) != area
+                or (address.floor and row["floorNm"] != address.floor)):
+            continue
+        if _building(row["aphusNm"], address) != building:
+            return Candidate("no_match")
+        if dong and block != dong:
             return Candidate("no_match")
         if not re.fullmatch(r"[0-9]{2}", row["stdrMt"]) or not 1 <= int(row["stdrMt"]) <= 12:
             raise ValueError
@@ -177,12 +174,14 @@ def _match(rows, params, address, area):
         if updated < standard or row["pblntfPc"].startswith("0"):
             raise ValueError
         amount = _positive(re.sub(r"\.0{1,9}$", "", row["pblntfPc"]))
-        identities.add((row["aphusCode"], row["floorNm"], amount))
+        identities.add((row["aphusCode"], block, row["floorNm"], amount))
         if len(stamp) == 10:
             updates.append(updated)
+    if not identities:
+        return Candidate("no_match")
     if len(identities) != 1:
         return Candidate("conflict")
-    _, _, amount = identities.pop()
+    amount = identities.pop()[-1]
     return Candidate("matched", amount, standard, max(updates, default=None))
 
 
@@ -194,12 +193,13 @@ async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, bat
     end = min(deadline, monotonic() + budget)
     try:
         pnu = parcel(address)
-        dong = _dong(address.dong)
+        building = _building(address.building_name, address)
+        dong = _dong(address.dong, building)
         # 정기 공시(1월 기준)만 사용한다. as_of는 호출자가 정한 조회 가능 마지막 날이다.
         year = as_of.year if as_of >= date(as_of.year, 4, 30) else as_of.year - 1
         if (year < 1 or not _number(address.ho)
                 or (address.floor not in (None, "") and not _number(address.floor))
-                or not _building(address.building_name, address) or _area(str(area_m2)) != area_m2):
+                or not building or _area(str(area_m2)) != area_m2):
             return Candidate("invalid_target")
     except (AttributeError, TypeError, ValueError):
         return Candidate("invalid_target")
@@ -207,10 +207,9 @@ async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, bat
     domain = os.environ.get("VWORLD_DOMAIN", "").strip()
     if not key or not domain:
         return Candidate("not_configured")
+    # 동 이름의 표기가 달라 누락되지 않도록 한 페이지를 모두 받아 로컬에서 대조한다.
     params = dict(pnu=pnu, stdrYear=str(year), hoNm=address.ho,
-                  format="xml", numOfRows="100", pageNo="1", key=key, domain=domain)
-    if dong:
-        params["dongNm"] = dong
+                  format="json", numOfRows="100", pageNo="1", key=key, domain=domain)
     if not _SLOTS.acquire(blocking=False):
         return Candidate("busy")
     token = _PRIVATE.set(True)
@@ -226,13 +225,14 @@ async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, bat
                 if monotonic() >= started + limit:
                     raise TimeoutError
                 rows = payload if isinstance(payload, Candidate) else _read(payload)
-                result = rows if isinstance(rows, Candidate) else _match(rows, params, address, area_m2)
+                result = (rows if isinstance(rows, Candidate) else
+                          _match(rows, params, address, area_m2, building, dong))
                 return result if monotonic() < end else Candidate("timeout")
             except (TimeoutError, httpx.TimeoutException):
                 reason = "timeout"
             except (_Transient, httpx.ReadError, httpx.WriteError):
                 reason = "transient_error"
-            except (ET.ParseError, ValueError, LookupError, ArithmeticError, RecursionError, httpx.RemoteProtocolError):
+            except (ValueError, LookupError, ArithmeticError, RecursionError, httpx.RemoteProtocolError):
                 return Candidate("invalid_response")
             except (httpx.HTTPError, OSError):
                 return Candidate("network_error")
