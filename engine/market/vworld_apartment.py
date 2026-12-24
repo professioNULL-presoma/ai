@@ -144,7 +144,7 @@ def _building(name, address):
     return "".join(name.split()).removesuffix(f"({lot})")
 
 
-def _match(rows, params, address, area, building, dong):
+def _match(rows, params, address, area, building, dong, require_blank_dong):
     identities, updates = set(), []
     standard = date(int(params["stdrYear"]), 1, 1)
     for row in rows:
@@ -158,8 +158,13 @@ def _match(rows, params, address, area, building, dong):
             return Candidate("no_match")
         block = _dong(row["dongNm"], building)
         unit_area = _area(row["prvuseAr"])
+        # 동이 없는 단일 건물은 호수로 조회한 응답 전체가 같은 호실을 가리켜야 한다.
+        if require_blank_dong and block:
+            return Candidate("no_match")
         if (row["hoNm"] != address.ho or abs(unit_area - area) >= Decimal("0.01")
                 or (address.floor and row["floorNm"] != address.floor)):
+            if require_blank_dong:
+                return Candidate("no_match")
             continue
         if _building(row["aphusNm"], address) != building:
             return Candidate("no_match")
@@ -194,7 +199,8 @@ def regular_year(as_of: date) -> int:
     return as_of.year if as_of >= date(as_of.year, 4, 30) else as_of.year - 1
 
 
-async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, batch=False) -> Candidate:
+async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, batch=False,
+                 require_blank_dong: bool = False) -> Candidate:
     """deadline은 호출자의 monotonic 절대 기한. batch는 요청 8초, 전체 12초 한도다."""
     budget, per_try = (12.0, 8.0) if batch else (8.0, 4.0)
     if not isfinite(deadline):
@@ -235,7 +241,7 @@ async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, bat
                     raise TimeoutError
                 rows = payload if isinstance(payload, Candidate) else _read(payload)
                 result = (rows if isinstance(rows, Candidate) else
-                          _match(rows, params, address, area_m2, building, dong))
+                          _match(rows, params, address, area_m2, building, dong, require_blank_dong))
                 return result if monotonic() < end else Candidate("timeout")
             except (TimeoutError, httpx.TimeoutException):
                 reason = "timeout"

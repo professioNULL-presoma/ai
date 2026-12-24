@@ -27,11 +27,16 @@ EMPTY = b'{"response":{"pageNo":"1","numOfRows":"100","totalCount":"0","resultCo
 def sources(monkeypatch, remote):
     opts = market_inputs(0, "no_price", configured=False)
     state = SimpleNamespace(unit=dict(UNIT, bun="101", ji="0", bldNm="샘플빌", flrNo="3"),
-                            prices=xml(), sales=True, remote=remote)
+                            prices=xml(), sales=True, remote=remote, titles=xml(), title_calls=0)
 
     def fetch(url, params):
         if url.endswith("getBrExposPubuseAreaInfo"):
             return xml(state.unit)
+        if url.endswith("getBrTitleInfo"):
+            state.title_calls += 1
+            if isinstance(state.titles, Exception):
+                raise state.titles
+            return state.titles
         if url.endswith("getBrHsprcInfo"):
             if isinstance(state.prices, Exception):
                 raise state.prices
@@ -61,6 +66,7 @@ def test_check_price_not_sale_or_hug_approval(client, sources, caplog):
     items, score = check(client)
     senior = items["senior_debt_ratio"]
     assert senior.value == 0.5 and senior.passed is True
+    assert sources.title_calls == 0
     assert "브이월드" in senior.source and "2026-01-01" in senior.source
     assert items["jeonse_ratio"].value == pytest.approx(2 / 3)
     hug = items["guarantee_insurance"]
@@ -164,3 +170,129 @@ def test_eval_external_mode_only_with_synthetic_transport(sources, tmp_path, cap
     assert run_eval.main([*args, "--live-market"]) == 0 and len(sources.remote.calls) == 1
     output = capsys.readouterr().out
     assert all(s not in output for s in (REQUEST.address, "key-marker", "demo.invalid", APARTMENT["pnu"]))
+
+
+VILLA = dict(APARTMENT, dongNm="")
+ROAD = "부산광역시 가상구 테스트로 101"
+TITLE = dict(sigunguCd="99999", bjdongCd="10100", platGbCd="0", bun="101", ji="0",
+             mgmBldrgstPk="fake-title", regstrKindCd="3", regstrGbCd="2", mainAtchGbCd="0",
+             newPlatPlc=ROAD, dongNm="", bldNm="샘플빌", useAprDay="20200101")
+
+
+@pytest.fixture
+def villa(sources):
+    sources.unit.update(mainPurpsCdNm="다세대주택", dongNm="", newPlatPlc=ROAD, flrGbCdNm="지상")
+    sources.titles = xml(TITLE)
+    sources.sales = False
+    return sources
+
+
+def test_check_single_villa_without_dong(client, villa):
+    villa.remote.queue = [page(VILLA, VILLA)]
+    items, _ = check(client, address=REQ.address)
+    assert len(villa.remote.calls) == 1
+    assert villa.title_calls == 1
+    params = villa.remote.calls[0].url.params
+    assert (params["pnu"], params["hoNm"], params["stdrYear"]) == (VILLA["pnu"], "301", "2026")
+    assert "dongNm" not in params
+    senior = items["senior_debt_ratio"]
+    assert senior.value == 0.5 and senior.passed is True
+    hug = items["guarantee_insurance"]
+    assert hug.passed is None and "200,000,000원" in hug.evidence
+    assert items["jeonse_ratio"].value is None
+
+
+@pytest.mark.parametrize("titles", [
+    xml(), xml(TITLE, dict(TITLE, mgmBldrgstPk="second")), xml(dict(TITLE, dongNm="101동")),
+    xml(dict(TITLE, bldNm="다른빌")), xml(dict(TITLE, newPlatPlc=ROAD + "1")),
+    xml(dict(TITLE, bun="102")), xml(dict(TITLE, mgmBldrgstPk="")),
+    xml(dict(TITLE, useAprDay="20280101")), xml(dict(TITLE, regstrGbCd="1")),
+    xml(TITLE, count=2), b"broken", TimeoutError(),
+])
+def test_no_dong_requires_unique_title(villa, titles):
+    villa.titles = titles
+    _, snapshot = market.load_snapshot(REQ)
+    assert snapshot.public_price is None and snapshot.public_status == "missing"
+    assert not villa.remote.calls
+
+
+@pytest.mark.parametrize("change", [
+    dict(dongNm="101동"), dict(flrNo=""), dict(flrGbCdNm="지하"), dict(hoNm="0301호"),
+    dict(area=""), dict(bun="102"), dict(bldNm="다른빌"),
+])
+def test_no_dong_requires_identified_unit(villa, change):
+    villa.unit.update(change)
+    assert market.load_snapshot(REQ)[1].public_price is None
+    assert not villa.remote.calls
+
+
+@pytest.mark.parametrize("change", [
+    dict(dongNm="101"), dict(dongNm="가동", floorNm="4"), dict(aphusNm="다른빌"),
+    dict(aphusCode="B2"), dict(floorNm="4"), dict(prvuseAr="59.91"),
+    dict(pnu="9999910100101020000"), dict(stdrYear="2025"), dict(stdrMt="06"),
+    dict(pblntfPc="210000000"), dict(hoNm="0301"),
+])
+def test_no_dong_conflicting_candidate_never_scores(client, villa, change):
+    other = dict(VILLA, **change)
+    villa.remote.queue = [page(VILLA, other), page(other, VILLA)]
+    for _ in range(2):
+        items, _ = check(client, address=REQ.address)
+        senior = items["senior_debt_ratio"]
+        assert senior.value is senior.passed is None
+        assert items["guarantee_insurance"].passed is None
+    assert len(villa.remote.calls) == 2
+
+
+@pytest.mark.parametrize("payload,reason", [
+    (EMPTY, "no_rows"), (httpx.ReadTimeout("synthetic"), "timeout"),
+    (page(APARTMENT), "no_match"), (page(dict(VILLA, hoNm="302")), "no_match"),
+    (page({k: v for k, v in VILLA.items() if k != "dongNm"}), "invalid_response"),
+])
+def test_no_dong_rejected_or_unavailable(villa, payload, reason):
+    villa.remote.queue = [payload, payload]
+    _, snapshot = market.load_snapshot(REQ)
+    assert snapshot.vworld_reason == reason
+    assert snapshot.public_price is snapshot.public_date is None
+    assert len(villa.remote.calls) == (2 if reason == "timeout" else 1)
+
+
+@pytest.mark.parametrize("prices", [xml(dict(PRICE, bun="101", ji="0")), b"broken", TimeoutError()])
+def test_no_dong_only_supplements_empty_price(villa, prices):
+    villa.prices = prices
+    market.load_snapshot(REQ)
+    assert not villa.remote.calls and villa.title_calls == 0
+
+
+def test_villa_reuses_title_without_unit_name(villa, monkeypatch):
+    resolution = market.resolve(REQ.address)
+    unnamed = replace(resolution.address, building_name="")
+    monkeypatch.setattr(market, "resolve", lambda _: replace(resolution, address=unnamed))
+    villa.unit["bldNm"] = ""
+    villa.remote.queue = [page(VILLA)]
+    _, snapshot = market.load_snapshot(REQ)
+    assert snapshot.public_price == 200_000_000 and villa.title_calls == 1
+
+
+def test_villa_no_road_does_not_send(villa, monkeypatch):
+    resolution = market.resolve(REQ.address)
+    no_road = replace(resolution.address, road_address="")
+    monkeypatch.setattr(market, "resolve", lambda _: replace(resolution, address=no_road))
+    assert market.load_snapshot(REQ)[1].public_price is None
+    assert not villa.remote.calls
+
+
+def test_no_dong_title_timeout_preserves_sale(sources):
+    sources.unit.update(dongNm="", newPlatPlc=ROAD)
+    sources.titles = TimeoutError()
+    _, snapshot = market.load_snapshot(REQ)
+    assert snapshot.market_price == 150_000_000 and snapshot.public_price is None
+    assert not sources.remote.calls
+
+
+def test_villa_does_not_restart_deadline(villa, monkeypatch):
+    from engine.market import vworld_apartment as vw
+
+    monkeypatch.setattr(public_data, "monotonic", lambda: 20)
+    monkeypatch.setattr(vw, "monotonic", lambda: 32)
+    _, snapshot = market.load_snapshot(REQ)
+    assert snapshot.vworld_reason == "timeout" and not villa.remote.calls
