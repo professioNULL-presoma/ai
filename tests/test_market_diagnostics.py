@@ -27,6 +27,7 @@ from tests.test_service_market import REQ
     ("아파트", "AptTradeDev", "aptNm"),
 ])
 def test_transport_uses_documented_queries(monkeypatch, caplog, key, use, service, name):
+    monkeypatch.delenv("VWORLD_API_KEY", raising=False)
     months = []
 
     def serve(url, timeout):

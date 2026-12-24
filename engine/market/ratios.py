@@ -172,6 +172,7 @@ def calculate(
     public_label: Literal["공시가격", "기준시가"] = "공시가격",
     building_use: str | None = None, sale_no_match: bool = False, sale_months: int = 12,
     registered_deposits: int | None = None,
+    vworld_reason: str | None = None,
 ) -> list[ItemResult]:
     """prior_deposits는 별도로 확인한 선순위 합계다. 미확인 시 합산 비율에만 사용자 입력을 적용한다."""
     jeonse, senior = ItemId.JEONSE_RATIO, ItemId.SENIOR_DEBT_RATIO
@@ -196,6 +197,8 @@ def calculate(
             jeonse, req.deposit, sale_price, policy.jeonse_limit, sale_basis,
             f"보증금 {req.deposit:,}원{note}, 매매 시세 {sale_price:,}원",
         )
+    elif empty and vworld_reason is not None:
+        sale_item = _pending(jeonse, sale_basis, f"{sale_months}개월간 비교 매매 0건. 매매 시세 확인 필요")
     elif empty and building_use in _UNIT_PRIORITY and has_public and public_status == ItemStatus.CHECKED:
         note = " (월세 제외)" if req.monthly_rent else ""
         sale_item = _reference_ratio(
@@ -260,4 +263,13 @@ def calculate(
                 senior, debt + prior_deposits + req.deposit, public_price, policy.senior_limit, public_basis,
                 f"{debt_note}, {prior_note}, 내 보증금 {req.deposit:,}원, {public_label} {public_price:,}원",
             )
-    return [sale_item, _guarantee(req, debt, debt_status, confirmed_prior, hug), senior_item]
+    if hug is None and vworld_reason is not None:
+        note = f"공시가격 {public_price:,}원은 참고 자료입니다." if has_public else "공시가격 미확인."
+        guarantee = _pending(
+            ItemId.GUARANTEE_INSURANCE, f"{_HUG} · {public_source}",
+            f"{note} 보증 심사에 적용할 주택가격과 가격 적용 순위, 선순위 공제액 확인 필요",
+            public_status, debt_status,
+        )
+    else:
+        guarantee = _guarantee(req, debt, debt_status, confirmed_prior, hug)
+    return [sale_item, guarantee, senior_item]
