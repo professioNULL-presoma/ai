@@ -158,7 +158,7 @@ def test_contract_date_and_whole_house_flow_into_thirteen_items(unit):
 
     # 두 번째 담보는 계약 다음 날 접수됐다. 첫 번째 담보만 합산한다.
     document = dict(
-        status="parsed", title={"page": 1, "unit": unit},
+        status="parsed", title={"page": 1, "floor": 3, "unit": unit},
         gap=[dict(page=1, rank="1", purpose="소유권보존", registration_date="2018-01-01")],
         eul=[dict(page=2, rank="1", purpose="근저당권설정", registration_date="2024-03-02", amount=20_000_000),
              dict(page=2, rank="2", purpose="근저당권설정", registration_date="2026-12-19", amount=90_000_000)],

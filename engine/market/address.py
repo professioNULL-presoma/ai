@@ -175,6 +175,67 @@ def local_unit(raw: str) -> tuple[str | None, str | None] | None:
     return (query.floor, query.ho) if query is not None else None
 
 
+_EXTRA_LOTS = r"외 *[1-9][0-9]* *필지"
+_REGISTRY_NOTE = re.compile(
+    rf" *(?:(?P<lot>[가-힣0-9 .·]+[동리가읍면] (?:산 *)?[0-9]+(?:-[0-9]+)?(?:번지)?)"
+    rf"(?: *{_EXTRA_LOTS})?|{_EXTRA_LOTS}) *\]"
+)
+
+
+def _registry_unit(raw: str) -> re.Match[str] | None:
+    """검색 가능 여부와 별개로 명시된 동·층·호만 읽는다. 지번은 대조에 쓰지 않는다."""
+    if not isinstance(raw, str) or len(raw) > 200:
+        return None
+    line, bracket, suffix = " ".join(raw.split()).partition("[")
+    note = _REGISTRY_NOTE.fullmatch(suffix)
+    if bracket and (not note or re.search(r"[0-9] *[층호]|(?:^| )제? *[0-9]+ *동", suffix)):
+        return None
+    # 주석 속 다른 호실 표기, 지하층, 마스킹된 상세 주소를 버리고 마지막 호수만 고르지 않는다.
+    if (re.search(r"지하|반지층|옥탑|[*?○●□]", raw)
+            or re.search(r"\([^()]*[0-9A-Za-z] *[동층호]|\( *제?[가-힣]동 *\)", line)):
+        return None
+    line = re.sub(r"\([가-힣A-Za-z .·,0-9-]+\)", " ", line).rstrip(" ,")
+    unit = _UNIT.search(line)
+    if not unit or unit["dong"] == "제" or any(v and not v.strip("0") for v in unit.groups()):
+        return None
+    prefix = line[:unit.start()].rstrip(" ,")
+    if not prefix and not (note and note["lot"]):
+        return None
+    # 도로명 건물번호와 지번 외에 동·층·호 앞에 남은 별도 숫자나 B1 등은 추측하지 않는다.
+    if (re.search(r"[0-9A-Za-z] *[동층호]|[층동-]$|[()\[\]]", prefix)
+            or re.search(r"(?:^| )(?:제?[A-Za-z][0-9]*|제 *[0-9]+)$", prefix)
+            or re.search(r"(?<![로길동리읍면가산]) [0-9]+$", prefix)):
+        return None
+    return unit
+
+
+def registry_unit_issue(raw: str, document: dict) -> str | None:
+    """입력과 표제부의 식별 정보만 대조한다. 소재지나 건물의 일치를 추정하지 않는다."""
+    if document.get("status") == "missing":
+        return None  # 미제출·다운로드 실패는 등기 모듈이 처리한다.
+    if document.get("status") != "parsed":
+        return "등기부를 읽지 못해 입력한 호수와 대조할 수 없습니다."
+    unit = _registry_unit(raw)
+    title = document.get("title") or {}
+    if not unit:
+        return "입력 주소에서 호수를 구분할 수 없습니다."
+    if not title.get("unit"):
+        return "등기부 표제부에서 호수를 확인할 수 없습니다."
+    if unit["ho"] != title["unit"]:  # 0301호를 임의로 301호로 바꾸지 않는다.
+        return "입력한 호수와 등기부 표제부의 호수가 다릅니다."
+    floor = title.get("floor")
+    if type(floor) is not int or not 1 <= floor <= 999:
+        return "등기부 표제부에서 층을 확인할 수 없습니다."
+    if unit["floor"] and unit["floor"] != str(floor):
+        return "입력한 층과 등기부 표제부의 층이 다릅니다."
+    # 표제부에 동이 없으면 층·호만 대조하고, 동은 사용자가 직접 확인하도록 안내한다.
+    if title.get("dong") and unit["dong"] != title["dong"]:
+        if unit["dong"]:
+            return "입력한 동과 등기부 표제부의 동이 다릅니다."
+        return "입력 주소와 등기부 표제부의 동을 대조할 수 없습니다."
+    return None
+
+
 class _NoKey(OSError):
     pass
 
