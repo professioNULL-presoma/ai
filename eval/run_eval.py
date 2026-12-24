@@ -52,6 +52,9 @@ FLAGGED = {Grade.CAUTION, Grade.NEEDS_CHECK}
 NO_GRADE = "등급 없음"  # 등기부를 읽지 못한 1단계 결과. 피해 재현율에선 놓친 것으로, 오경보율에선 경보로 센다
 # 재현율 목표는 근거 부족(확인 범위가 좁아 확인 필요)을 뺀 값으로 본다. 전부 근거 부족이면 그냥 재현율은 100%가 되기 때문이다.
 TARGETS = {"grade_agreement": 0.80, "damage_recall_with_evidence": 0.90}
+# 사용자 체크 시나리오. 기본은 비움. all_pass는 4개 모두 기준 통과(true)로 답했다고 가정한다.
+# 피해 사례에도 유리한 가정이라 피해 재현율은 사용자 체크가 아무것도 잡지 못했을 때의 값으로 읽는다.
+USER_SCENARIOS = {"none": "평가에서 비움", "all_pass": "4개 모두 기준 통과로 가정"}
 CASE_FIELDS = ["case_id", "label", "split", "answer_grade", "engine_grade", "result",
                "checked", "passed", "missing", "wrong_items", "missing_items", "cause"]
 
@@ -109,7 +112,7 @@ def parse_other_deposits(raw: str | int | None) -> int | None:
     raise ValueError("other_deposits는 원 단위의 0 이상 정수로 입력하거나 비워 주세요.")
 
 
-def build_request(row: dict) -> CheckRequest:
+def build_request(row: dict, user_checks: str = "none") -> CheckRequest:
     if row.get("fixture"):
         data = json.loads((FIXTURES / row["fixture"] / "request.json").read_text(encoding="utf-8"))
     else:
@@ -119,7 +122,9 @@ def build_request(row: dict) -> CheckRequest:
             "monthly_rent": int(row.get("monthly_rent") or 0),
             "contract_date": date.fromisoformat(row["contract_date"]),
         }
-    data["user_checks"] = {}
+    if user_checks not in USER_SCENARIOS:
+        raise ValueError(f"사용자 체크 시나리오가 아닙니다: {user_checks}")
+    data["user_checks"] = {k.value: True for k in USER_CHECK_IDS} if user_checks == "all_pass" else {}
     if "other_deposits" in row:
         data["other_deposits"] = parse_other_deposits(row["other_deposits"])
     return CheckRequest.model_validate(data)
@@ -162,9 +167,9 @@ def _grade_label(res: CheckResponse) -> str:
 
 def evaluate_case(
     row: dict, base: Path, cfg: ScoringConfig, *,
-    max_months: int | None = None, policy: RatioPolicy = RatioPolicy(),
+    max_months: int | None = None, policy: RatioPolicy = RatioPolicy(), user_checks: str = "none",
 ) -> tuple[CaseResult, CheckResponse]:
-    req = build_request(row)
+    req = build_request(row, user_checks)
     res = _check_case(req, row, base, cfg, max_months, policy)
     items = {i.id: i for i in res.items}
     wrong, missing, answered = [], [], []
@@ -269,17 +274,21 @@ def _previous(runs: Path) -> tuple[dict | None, dict[str, str]]:
 
 
 def run(answers: Path, *, split: str | None = None, cfg: ScoringConfig = DEFAULT,
-        max_months: int | None = None, review_ratios: bool = False) -> tuple[dict, list[CaseResult]]:
+        max_months: int | None = None, review_ratios: bool = False,
+        user_checks: str = "none") -> tuple[dict, list[CaseResult]]:
     """max_months에 12 또는 24를 전달하면 가상 예시를 제외한 주소를 외부 API에 조회한다."""
     if max_months is not None and (type(max_months) is not int or max_months not in (12, 24)):
         raise ValueError("비교 기간은 12개월 또는 24개월입니다.")
     if review_ratios and max_months is None:
         raise ValueError("시세 조회를 선택한 경우에만 검토 기준을 적용합니다.")
+    if user_checks not in USER_SCENARIOS:
+        raise ValueError(f"사용자 체크 시나리오가 아닙니다: {user_checks}")
     policy = RatioPolicy.review() if review_ratios else RatioPolicy()
     rows = read_answers(answers)
     if split:
         rows = [r for r in rows if r.get("split") == split]
-    pairs = [evaluate_case(r, answers.parent, cfg, max_months=max_months, policy=policy) for r in rows]
+    pairs = [evaluate_case(r, answers.parent, cfg, max_months=max_months, policy=policy, user_checks=user_checks)
+             for r in rows]
     cases = [c for c, _ in pairs]
     summary = {
         "metrics": metrics(cases, [r for _, r in pairs], cfg),
@@ -288,7 +297,7 @@ def run(answers: Path, *, split: str | None = None, cfg: ScoringConfig = DEFAULT
         "split": split or "전체",
         "engine_version": ENGINE_VERSION,
         "config": {k: sorted(v) if isinstance(v, frozenset) else v for k, v in asdict(cfg).items()},
-        "user_checks": "평가에서 비움",
+        "user_checks": USER_SCENARIOS[user_checks],
         "market": {
             "max_months": max_months, "policy": policy.model_dump(mode="json"),
             "fixture_count": sum(bool(r.get("fixture")) for r in rows),
@@ -326,7 +335,11 @@ def _fmt(v) -> str:
 def report(summary: dict, cases: list[CaseResult], prev: dict | None) -> str:
     m = summary["metrics"]
     pm = (prev or {}).get("metrics", {})
-    lines = [f"정답셋 {summary['answers']} · {summary['split']} · {m['cases']}건 · 엔진 {summary['engine_version']}"]
+    lines = [f"정답셋 {summary['answers']} · {summary['split']} · {m['cases']}건 · 엔진 {summary['engine_version']}",
+             f"사용자 체크 {summary.get('user_checks', USER_SCENARIOS['none'])}"]
+    # 시나리오가 다른 실행끼리는 증감을 비교하지 않는다. 예전 기록은 비움으로 본다.
+    if (prev or {}).get("user_checks", USER_SCENARIOS["none"]) != summary.get("user_checks", USER_SCENARIOS["none"]):
+        pm = {}
     for key, label in [
         ("grade_agreement", "등급 일치율"), ("damage_recall", "피해 재현율 (주의 이상)"),
         ("damage_recall_with_evidence", "  └ 근거 부족 제외"), ("normal_false_alarm", "정상 오경보율"),
@@ -359,13 +372,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-record", action="store_true")
     p.add_argument("--live-market", action="store_true", help="외부 조회가 허가된 표본만 주소·시세 API에 전송")
     p.add_argument("--market-months", type=int, choices=[12, 24], help="비교 매매 조회 상한 (기본 12개월)")
+    p.add_argument("--user-checks", choices=list(USER_SCENARIOS), default="none",
+                   help="사용자 체크 4개: none 비움(기본), all_pass 모두 기준 통과로 가정")
     p.add_argument("--review-ratios", action="store_true", help="기본 70%% 대신 이전 검토안 90%%와 비교 (합산 비율 126%% 유지)")
     a = p.parse_args(argv)
     answers = a.answers.resolve()
     if not a.live_market and (a.market_months is not None or a.review_ratios):
         p.error("--market-months, --review-ratios는 --live-market과 함께 사용하세요.")
     months = (a.market_months or 12) if a.live_market else None
-    summary, cases = run(answers, split=a.split, max_months=months, review_ratios=a.review_ratios)
+    summary, cases = run(answers, split=a.split, max_months=months, review_ratios=a.review_ratios,
+                         user_checks=a.user_checks)
     runs = answers.parent / "runs"
     prev, _ = _previous(runs)
     if not a.no_record:

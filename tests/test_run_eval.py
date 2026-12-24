@@ -50,6 +50,34 @@ def test_user_checks_are_ignored():
     assert (f01.checked, f01.missing) == (7, 4)
 
 
+def test_all_pass_scenario_fills_user_checks():
+    summary, cases = run_eval.run(ANSWERS, user_checks="all_pass")
+    f01 = next(c for c in cases if c.case_id == "F01")
+    assert (f01.checked, f01.missing) == (11, 0)
+    assert summary["user_checks"] == run_eval.USER_SCENARIOS["all_pass"]
+    req = run_eval.build_request({"address": "가상시 가상로 1", "deposit": "1", "contract_date": "2026-01-01"},
+                                 "all_pass")
+    assert req.user_checks == {k.value: True for k in run_eval.USER_CHECK_IDS}
+
+
+def test_default_scenario_is_empty_and_unknown_is_rejected():
+    summary, _ = run_eval.run(ANSWERS)
+    assert summary["user_checks"] == run_eval.USER_SCENARIOS["none"]
+    with pytest.raises(ValueError):
+        run_eval.run(ANSWERS, user_checks="yes")
+
+
+def test_report_skips_delta_across_scenarios():
+    summary, cases = run_eval.run(ANSWERS)
+    other = {**summary, "user_checks": run_eval.USER_SCENARIOS["all_pass"]}
+    assert "지난번" in run_eval.report(summary, cases, summary)
+    assert "지난번" not in run_eval.report(other, cases, summary)
+    # 시나리오 기록이 없는 예전 실행은 비움으로 본다
+    old = {k: v for k, v in summary.items() if k != "user_checks"}
+    assert "지난번" in run_eval.report(summary, cases, old)
+    assert run_eval.report(other, cases, None).splitlines()[1] == "사용자 체크 4개 모두 기준 통과로 가정"
+
+
 def test_wrong_and_insufficient_are_counted_separately(tmp_path):
     def edit(rows):
         for r in rows:
