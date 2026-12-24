@@ -355,6 +355,7 @@ python eval/run_eval.py --answers eval/private/answers.csv --split 개발 --user
 - 실행마다 정답 파일 옆 `runs/<시각>/`에 `summary.json`(지표, 엔진 버전, 설정, 커밋, 정답 파일 해시)과 `cases.csv`가 남는다. `cases.csv`의 `cause`에 원인(추출 오류 / 기준선 오류 / 누락 항목 / 예외)을 적으면 다음 실행에서 같은 매물에 이어진다
 - 가상 예시를 제외한 허가된 표본에만 [시세 조회와 검토 기준](docs/market_integration.md)을 선택할 수 있다. `--live-market`은 주소를 외부 API로 보내므로 대상과 권한을 먼저 확인한다.
 - 실제 정답셋(주소·사건번호·등기부)은 `eval/private/`에만 두고 커밋하지 않는다. `eval/runs/`도 커밋하지 않는다
+- 시험용은 발표 전 한 번만 잰다. 순서와 기록 방법은 [시험용 최종 측정 절차](docs/final_measurement.md)를 따른다
 
 ### 통합 확인 (#42)
 
