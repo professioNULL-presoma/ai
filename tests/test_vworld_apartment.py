@@ -55,13 +55,13 @@ def lookup(unit=UNIT, day=DAY, **kw):
                                  deadline=kw.pop("deadline", monotonic() + 20), **kw))
 
 
-def test_exact_duplicates_preserve_unit_and_cutoff(remote, caplog):
+def test_exact_duplicates_preserve_unit_and_ignore_update_as_publication_date(remote, caplog):
     caplog.set_level(logging.DEBUG)
     newer = dict(ROW, lastUpdtDt="2026-11-20", pblntfPc="210,000,000.00")
     remote.queue = [xml(newer, ROW, newer), xml(ROW, newer), xml(newer)]
     assert lookup() == vw.Candidate("matched", 210_000_000, date(2026, 1, 1), DAY)
-    assert lookup(day=date(2026, 10, 1)).updated == date(2026, 5, 14)
-    assert lookup(day=date(2026, 10, 1)).reason == "outside_cutoff"
+    assert lookup(day=date(2026, 10, 1)).updated == DAY
+    assert lookup(day=date(2026, 10, 1)).amount == 210_000_000
     req = remote.calls[0]
     assert str(req.url).split("?")[0] == vw._URL
     assert dict(req.url.params) == dict(pnu=ROW["pnu"], stdrYear="2026", dongNm="101", hoNm="0301",
@@ -70,6 +70,34 @@ def test_exact_duplicates_preserve_unit_and_cutoff(remote, caplog):
     assert not any(s in caplog.text for s in ("key-marker", ROW["pnu"], "demo.invalid", "0301"))
     logging.getLogger("httpcore.http11").debug("unrelated-marker")
     assert "unrelated-marker" in caplog.text
+
+
+@pytest.mark.parametrize("dong,name,query", [
+    (None, "", None), ("", "", None), ("가", "가동", "가"), ("b동", "B동", "B"), ("1", "1동", "1"),
+])
+def test_unit_without_floor_and_optional_dong(remote, dong, name, query):
+    unit = SimpleNamespace(**{**vars(UNIT), "dong": dong, "floor": None})
+    row = dict(ROW, dongNm=name, aphusNm="가상 공동주택 (7-2)")
+    remote.queue = [xml(row), xml(row, dict(row, floorNm="4")), xml(dict(row, dongNm="" if name else "1동")),
+                    xml(dict(row, aphusNm="가상공동주택(7-3)")), xml({k: v for k, v in row.items() if k != "dongNm"})]
+    assert lookup(unit).amount == 210_000_000
+    assert remote.calls[0].url.params.get("dongNm") == query
+    assert lookup(unit).reason == "conflict"
+    assert lookup(unit).reason == "no_match"
+    assert lookup(unit).reason == "no_match"
+    assert lookup(unit).reason == "invalid_response"
+
+
+@pytest.mark.parametrize("day,year", [(date(2021, 4, 29), "2020"), (date(2021, 4, 30), "2021")])
+def test_publication_cutoff_and_batch_update(remote, day, year):
+    row = dict(ROW, stdrYear=year, lastUpdtDt="2024-03")
+    remote.queue = [xml(row), xml(dict(row, stdrYear="2022")), xml(dict(row, stdrMt="06")),
+                    xml(row, dict(row, lastUpdtDt="2024-04", pblntfPc="210000001"))]
+    assert lookup(day=day, batch=True) == vw.Candidate("matched", 210_000_000, date(int(year), 1, 1))
+    assert remote.calls[0].url.params["stdrYear"] == year
+    assert lookup(day=day).reason == "no_match"
+    assert lookup(day=day).reason == "outside_cutoff"
+    assert lookup(day=day).reason == "conflict"
 
 
 @pytest.mark.parametrize("change", [
@@ -84,6 +112,16 @@ def test_disagreeing_rows_are_not_selected(remote, change):
 
 
 @pytest.mark.parametrize("response,reason", [
+    (b'{"response":{"totalCount":"0","resultCode":""}}', "no_rows"),
+    (b"<response><resultCode/><totalCount>0</totalCount></response>", "no_rows"),
+    (b'{"response":{"totalCount":"0"}}', "invalid_response"),
+    (b'{"response":{"totalCount":"1","resultCode":""}}', "invalid_response"),
+    (b'{"response":{"totalCount":"0","resultCode":"INCORRECT_KEY"}}', "invalid_response"),
+    (b'{"response":{"totalCount":"0","resultCode":"","fields":[]}}', "invalid_response"),
+    (b'{"response":{"totalCount":"1","totalCount":"0","resultCode":""}}', "invalid_response"),
+    (b'{"data":{"response":{"totalCount":"0","resultCode":""}}}', "invalid_response"),
+    (b"<response><totalCount>0</totalCount></response>", "invalid_response"),
+    (b"<response><resultCode/><totalCount>1</totalCount></response>", "service_error"),
     (xml(), "no_rows"), (403, "service_error"), (429, "service_error"), (302, "service_error"),
     (b"<response><resultCode>INCORRECT_KEY</resultCode></response>", "service_error"),
     (b"<response>", "invalid_response"), (b"<html/>", "invalid_response"),
@@ -94,6 +132,9 @@ def test_disagreeing_rows_are_not_selected(remote, change):
     (xml(dict(ROW, pblntfPc="0,000,001.00")), "invalid_response"),
     (xml(dict(ROW, aphusNm="")), "invalid_response"),
     (xml(ROW).replace(b"<fields>", b"<fields><error/>"), "invalid_response"),
+    (xml(ROW).replace(b"<field>", b'<field error="true">'), "invalid_response"),
+    (xml(ROW).replace(b"<hoNm>", b'<hoNm invalid="true">'), "invalid_response"),
+    (xml(ROW).replace(b"<response>", b"<response><resultMsg>INCORRECT_KEY</resultMsg>"), "service_error"),
     (xml().replace(b"<fields />", b"<fields><error/></fields>"), "invalid_response"),
     (xml(ROW).replace(b"</pageNo>", b"<error/></pageNo>"), "invalid_response"),
     (xml(ROW).replace(b"</fields>", b"</fields><field><hoNm>302</hoNm></field>"), "invalid_response"),
@@ -130,8 +171,8 @@ def test_retry_once_with_backoff_and_shared_budget(remote, monkeypatch, failure)
 
 def test_missing_target_key_domain_and_expired_budget_make_no_request(remote, monkeypatch):
     assert lookup(deadline=monotonic() - 1).reason == "timeout"
-    for key in ("floor", "ho", "dong", "building_name"):
-        unit = SimpleNamespace(**{**vars(UNIT), key: ""})
+    for key, value in (("floor", "3층"), ("ho", ""), ("dong", "00"), ("dong", "동"), ("building_name", "")):
+        unit = SimpleNamespace(**{**vars(UNIT), key: value})
         assert lookup(unit).reason == "invalid_target"
     for key in ("VWORLD_API_KEY", "VWORLD_DOMAIN"):
         with monkeypatch.context() as m:

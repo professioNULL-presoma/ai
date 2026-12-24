@@ -1,6 +1,7 @@
 """승인받은 비개인 표본의 공동주택가격 대조 전용. /check와 평가에는 연결하지 않는다."""
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -71,12 +72,26 @@ async def _get(params, limit):
 
 
 def _check_children(node, tags):
-    if (node.text or "").strip() or any(c.tag not in tags or (c.tail or "").strip() for c in node):
+    if (node.attrib or (node.text or "").strip()
+            or any(c.attrib or c.tag not in tags or (c.tail or "").strip() for c in node)):
         raise ValueError
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
 
 
 def _read(text):
     if "<!DOCTYPE" in text.upper() or "\0" in text:
+        raise ValueError
+    # 확인된 축약형 0건만 별도로 허용한다. 가격은 XML에서만 읽는다.
+    if text.lstrip().startswith("{"):
+        data = json.loads(text, object_pairs_hook=_unique)
+        if data == {"response": {"totalCount": "0", "resultCode": ""}}:
+            return Candidate("no_rows")
         raise ValueError
     root = ET.fromstring(text)
     if root.tag == "ExceptionReport" or root.find("exception") is not None:
@@ -86,61 +101,89 @@ def _read(text):
     if (root.tag != "response" or len(root) != len({c.tag for c in root})
             or any(len(c) for c in root if c.tag != "fields")):
         raise ValueError
-    if root.findtext("resultCode") not in (None, "00", "000", "0000"):
+    if {c.tag: c.text or "" for c in root} == {"totalCount": "0", "resultCode": ""}:
+        return Candidate("no_rows")
+    if root.findtext("resultCode") not in (None, "00", "000", "0000") or root.findtext("resultMsg"):
         return Candidate("service_error")
     for key in ("pageNo", "numOfRows", "totalCount"):
-        if len(root.findall(key)) != 1 or not re.fullmatch(r"[0-9]+", root.findtext(key) or ""):
+        if not re.fullmatch(r"[0-9]+", root.findtext(key) or ""):
             raise ValueError
     count = int(root.findtext("totalCount"))
-    fields = root.find("fields")
-    if fields is not None:
-        _check_children(fields, {"field"})
     size = int(root.findtext("numOfRows"))
     if root.findtext("pageNo") != "1" or not 1 <= size <= 100:
         raise ValueError
     if count > size:
         return Candidate("incomplete_page")
-    if len(root.findall("fields/field")) != count:
+    fields = root.find("fields")
+    if fields is None or len(fields) != count:
         raise ValueError
+    _check_children(fields, {"field"})
     if not count:
         return Candidate("no_rows")
     rows = []
     for field in fields:
         _check_children(field, _COLUMNS)
-        row = {child.tag: (child.text or "").strip() for child in field}
-        if len(field) != len(row) or any(len(child) for child in field):
+        if any(len(child) for child in field):
             raise ValueError
-        rows.append(row)
+        rows.append(_unique([(child.tag, (child.text or "").strip()) for child in field]))
     return rows
 
 
-def _match(rows, params, address, day, area):
-    eligible = []
+def _number(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9]{1,5}", value)) and int(value) > 0
+
+
+def _dong(value):
+    if value is None or value == "":
+        return ""
+    match = re.fullmatch(r"([0-9]{1,5}|[A-Za-z가-힣])(?: *동)?", value)
+    if not match or match[1] in ("동", "제") or not match[1].strip("0"):
+        raise ValueError
+    return match[1].upper()
+
+
+def _building(name, address):
+    # 같은 필지의 괄호 지번만 제거한다. 단지명에 포함된 동·차수는 보존한다.
+    lot = ("산" if address.mountain else "") + str(int(address.bun))
+    if int(address.ji):
+        lot += "-" + str(int(address.ji))
+    return "".join(name.split()).removesuffix(f"({lot})")
+
+
+def _match(rows, params, address, area):
+    identities, updates = set(), []
+    standard = date(int(params["stdrYear"]), 1, 1)
     for row in rows:
-        if not all(row[k] for k in ("pnu", "stdrYear", "dongNm", "floorNm", "hoNm", "aphusCode", "aphusNm")):
+        if not all(row[k] for k in ("pnu", "stdrYear", "floorNm", "hoNm", "aphusCode", "aphusNm")):
             raise ValueError
-        if (any(row[k] != params[k] for k in ("pnu", "stdrYear", "dongNm", "hoNm"))
+        if not _number(row["floorNm"]):
+            raise ValueError
+        if (any(row[k] != params[k] for k in ("pnu", "stdrYear", "hoNm"))
+                or _dong(row["dongNm"]) != params.get("dongNm", "")
                 or row.get("ldCode", params["pnu"][:10]) != params["pnu"][:10]
                 or row.get("regstrSeCode", params["pnu"][10]) != params["pnu"][10]
-                or row["floorNm"] != address.floor or _area(row["prvuseAr"]) != area
-                or row["aphusNm"] != address.building_name):
+                or (address.floor and row["floorNm"] != address.floor) or _area(row["prvuseAr"]) != area
+                or _building(row["aphusNm"], address) != _building(address.building_name, address)):
             return Candidate("no_match")
-        if not re.fullmatch(r"[0-9]{2}", row["stdrMt"]) or not re.fullmatch(
-                r"[0-9]{4}-[0-9]{2}-[0-9]{2}", row["lastUpdtDt"]):
+        if not re.fullmatch(r"[0-9]{2}", row["stdrMt"]) or not 1 <= int(row["stdrMt"]) <= 12:
             raise ValueError
-        standard = date(day.year, int(row["stdrMt"]), 1)
-        updated = date.fromisoformat(row["lastUpdtDt"])
-        if row["pblntfPc"].startswith("0"):
+        if row["stdrMt"] != "01":
+            return Candidate("outside_cutoff")
+        # 일괄 갱신일은 공시일이 아니다. 연월만 제공되면 임의의 일자를 반환하지 않는다.
+        stamp = row["lastUpdtDt"]
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}(?:-[0-9]{2})?", stamp):
+            raise ValueError
+        updated = date.fromisoformat(stamp + "-01" if len(stamp) == 7 else stamp)
+        if updated < standard or row["pblntfPc"].startswith("0"):
             raise ValueError
         amount = _positive(re.sub(r"\.0{1,9}$", "", row["pblntfPc"]))
-        if standard <= updated <= day:
-            eligible.append((standard, updated, row["aphusCode"], amount))
-    if not eligible:
-        return Candidate("outside_cutoff")
-    standard, updated, code, amount = max(eligible)
-    if any(c != code or (s == standard and a != amount) for s, _, c, a in eligible):
+        identities.add((row["aphusCode"], row["floorNm"], amount))
+        if len(stamp) == 10:
+            updates.append(updated)
+    if len(identities) != 1:
         return Candidate("conflict")
-    return Candidate("matched", amount, standard, updated)
+    _, _, amount = identities.pop()
+    return Candidate("matched", amount, standard, max(updates, default=None))
 
 
 async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, batch=False) -> Candidate:
@@ -151,9 +194,12 @@ async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, bat
     end = min(deadline, monotonic() + budget)
     try:
         pnu = parcel(address)
-        if (not all(re.fullmatch(r"[0-9]{1,5}", s or "") and int(s) > 0
-                    for s in (address.dong, address.floor, address.ho))
-                or not address.building_name.strip() or _area(str(area_m2)) != area_m2):
+        dong = _dong(address.dong)
+        # 정기 공시(1월 기준)만 사용한다. as_of는 호출자가 정한 조회 가능 마지막 날이다.
+        year = as_of.year if as_of >= date(as_of.year, 4, 30) else as_of.year - 1
+        if (year < 1 or not _number(address.ho)
+                or (address.floor not in (None, "") and not _number(address.floor))
+                or not _building(address.building_name, address) or _area(str(area_m2)) != area_m2):
             return Candidate("invalid_target")
     except (AttributeError, TypeError, ValueError):
         return Candidate("invalid_target")
@@ -161,8 +207,10 @@ async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, bat
     domain = os.environ.get("VWORLD_DOMAIN", "").strip()
     if not key or not domain:
         return Candidate("not_configured")
-    params = dict(pnu=pnu, stdrYear=str(as_of.year), dongNm=address.dong, hoNm=address.ho,
+    params = dict(pnu=pnu, stdrYear=str(year), hoNm=address.ho,
                   format="xml", numOfRows="100", pageNo="1", key=key, domain=domain)
+    if dong:
+        params["dongNm"] = dong
     if not _SLOTS.acquire(blocking=False):
         return Candidate("busy")
     token = _PRIVATE.set(True)
@@ -178,13 +226,13 @@ async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, bat
                 if monotonic() >= started + limit:
                     raise TimeoutError
                 rows = payload if isinstance(payload, Candidate) else _read(payload)
-                result = rows if isinstance(rows, Candidate) else _match(rows, params, address, as_of, area_m2)
+                result = rows if isinstance(rows, Candidate) else _match(rows, params, address, area_m2)
                 return result if monotonic() < end else Candidate("timeout")
             except (TimeoutError, httpx.TimeoutException):
                 reason = "timeout"
             except (_Transient, httpx.ReadError, httpx.WriteError):
                 reason = "transient_error"
-            except (ET.ParseError, ValueError, LookupError, ArithmeticError, httpx.RemoteProtocolError):
+            except (ET.ParseError, ValueError, LookupError, ArithmeticError, RecursionError, httpx.RemoteProtocolError):
                 return Candidate("invalid_response")
             except (httpx.HTTPError, OSError):
                 return Candidate("network_error")
