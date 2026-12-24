@@ -598,17 +598,21 @@ class _ApartmentTarget:
     bun: str
     ji: str
     building_name: str
-    dong: str
+    dong: str | None
     ho: str
     floor: str | None
 
 
 def _supplement(result: Snapshot, address: "Address", unit: _Row, building: str,
-                as_of: date, deadline: float) -> Snapshot:
+                as_of: date, deadline: float, *, title: _Row | None) -> Snapshot:
     from engine.market import vworld_apartment as vw
 
     # 호수만 같은 다른 동을 추정하지 않는다. 전유부에서 확인한 층도 대조한다.
-    if not address.dong or not address.ho or not building or unit.get("flrGbCdNm") not in (None, "", "지상"):
+    single = (title is not None and not unit.get("dongNm") and not title.get("dongNm")
+              and _name_matches(title, building) and bool(unit.get("flrNo"))
+              and bool(_road(getattr(address, "road_address", ""))))
+    if (not address.ho or not building or (not address.dong and not single)
+            or unit.get("flrGbCdNm") not in (None, "", "지상")):
         candidate = vw.Candidate("invalid_target")
     else:
         floor = getattr(address, "floor", None) or unit.get("flrNo")
@@ -618,8 +622,10 @@ def _supplement(result: Snapshot, address: "Address", unit: _Row, building: str,
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            candidate = asyncio.run(vw.lookup(target, as_of, area_m2=result.area_m2,
-                                              deadline=deadline, batch=True))
+            candidate = asyncio.run(vw.lookup(
+                target, as_of, area_m2=result.area_m2, deadline=deadline,
+                batch=True, require_blank_dong=not address.dong,
+            ))
         else:
             candidate = vw.Candidate("busy")
     _LOG.info("market api=getApartHousingPriceAttr outcome=%s", candidate.reason)
@@ -683,6 +689,7 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
     building = address.building_name or unit.get("bldNm", "")
     road = _road(getattr(address, "road_address", "")) or _road(unit.get("newPlatPlc", ""))
     approved = None
+    title = None
     basis = ""
     if use == "다세대주택" and not building:
         requested = getattr(address, "requested_building", "").replace(" ", "")
@@ -739,5 +746,13 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
     except _UNREADABLE:
         result = replace(result, market_status="unreadable")
     if supplement and deadline is not None:
-        return _supplement(result, address, unit, building, as_of, deadline)
+        # 호실이 하나만 검색돼도 단일 건물의 증거는 아니다. 기존 표제부 조회가 있으면 재사용한다.
+        if (not address.dong and not unit.get("dongNm") and title is None and building
+                and unit.get("flrNo") and getattr(address, "road_address", "")):
+            try:
+                titles = _pages(fetch, _HUB + "getBrTitleInfo", lot)
+                title = _single_title(titles, lot, unit, road, as_of)
+            except _UNAVAILABLE + _UNREADABLE:
+                _LOG.info("market api=getBrTitleInfo outcome=unverified_single_building")
+        return _supplement(result, address, unit, building, as_of, deadline, title=title)
     return result
