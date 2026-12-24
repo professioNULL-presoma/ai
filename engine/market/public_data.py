@@ -1,5 +1,6 @@
 """대장에서 확인한 주택 유형에 따라 호별 가격과 건물 전체 가격을 분리한다."""
 
+import asyncio
 import logging
 import re
 import xml.etree.ElementTree as ET
@@ -66,6 +67,7 @@ class Snapshot:
     whole_house: WholeHouse | None = None
     market_no_match: bool = False  # 설정한 최대 기간을 정상 대조하고 적합한 거래가 없을 때만 참
     market_months: int = 0  # 가격 또는 0건을 확정한 기간. 미확인이면 0
+    vworld_reason: str | None = None  # 공동주택 보완 조회만 해당. 외부 응답 원문은 저장하지 않는다.
 
 
 def _trade_windows(max_months: int | None) -> tuple[int, ...]:
@@ -589,6 +591,53 @@ def _house(address: "Address", day: date, lot: _Row, fetch: _Fetch, price_fetch:
     ))
 
 
+@dataclass(frozen=True, repr=False)
+class _ApartmentTarget:
+    adm_cd: str
+    mountain: bool
+    bun: str
+    ji: str
+    building_name: str
+    dong: str
+    ho: str
+    floor: str | None
+
+
+def _supplement(result: Snapshot, address: "Address", unit: _Row, building: str,
+                as_of: date, deadline: float) -> Snapshot:
+    from engine.market import vworld_apartment as vw
+
+    # 호수만 같은 다른 동을 추정하지 않는다. 전유부에서 확인한 층도 대조한다.
+    if not address.dong or not address.ho or not building or unit.get("flrGbCdNm") not in (None, "", "지상"):
+        candidate = vw.Candidate("invalid_target")
+    else:
+        floor = getattr(address, "floor", None) or unit.get("flrNo")
+        target = _ApartmentTarget(address.adm_cd, address.mountain, address.bun, address.ji,
+                                  building, address.dong, address.ho, floor)
+        # /check는 동기 작업 스레드에서, 평가는 동기 CLI에서 실행한다.
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            candidate = asyncio.run(vw.lookup(target, as_of, area_m2=result.area_m2,
+                                              deadline=deadline, batch=True))
+        else:
+            candidate = vw.Candidate("busy")
+    _LOG.info("market api=getApartHousingPriceAttr outcome=%s", candidate.reason)
+    source = "국토교통부 브이월드 공동주택가격"
+    if candidate.amount is None:
+        detail = {
+            "no_rows": "조회 0건", "no_match": "호실·건물 또는 대조 조건 불일치",
+            "invalid_target": "동·층·건물 등 조회 조건 미확인", "conflict": "후보 충돌",
+            "outside_cutoff": "기준월 불일치", "invalid_response": "응답 판독 실패",
+            "not_configured": "조회 설정 미확인", "timeout": "시간 초과",
+            "busy": "조회 대기", "incomplete_page": "전체 후보 미확인",
+        }.get(candidate.reason, "조회 실패")
+        source += f" · {detail}"
+    return replace(result, public_source=source, public_price=candidate.amount,
+                   public_status=candidate.status, public_date=candidate.standard,
+                   vworld_reason=candidate.reason)
+
+
 def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
            individual_fetch: _Fetch | None = None, max_months: int | None = None) -> Snapshot:
     """as_of까지의 자료만 대조한다. 최대 기간은 기본 설정 또는 평가용 인자로 정한다."""
@@ -596,6 +645,9 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
     result = Snapshot()
     if not address.ho and not getattr(address, "road_address", ""):
         return result
+    # 기존 매매 조회에 먼저 시간을 배정한다. 가상 fetch에 실제 외부 호출을 섞지 않는다.
+    deadline = monotonic() + 12 if fetch is None else None
+    supplement = False
     if fetch is None:
         fetch = _remote()
     lot = {"sigunguCd": address.adm_cd[:5], "bjdongCd": address.adm_cd[5:],
@@ -664,7 +716,11 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
     else:
         try:
             prices = _pages(fetch, _HUB + "getBrHsprcInfo", lot)
-            result = _public(prices, lot, unit, as_of, result, building, road)
+            first_price = next(prices, None)
+            if first_price is None:
+                supplement = True
+            else:
+                result = _public(chain((first_price,), prices), lot, unit, as_of, result, building, road)
         except _UNAVAILABLE:
             pass
         except _UNREADABLE:
@@ -675,11 +731,13 @@ def lookup(address: "Address", as_of: date, *, fetch: _Fetch | None = None,
         return result
     result = replace(result, market_source=f"국토교통부 {use} 매매 실거래가")
     try:
-        compared = _trades(fetch, address, as_of, use, result, building, windows=windows, approved=approved)
-        if basis and (compared.market_status == "checked" or compared.market_no_match):
-            return replace(compared, market_source=f"{compared.market_source} · {basis}")
-        return compared
+        result = _trades(fetch, address, as_of, use, result, building, windows=windows, approved=approved)
+        if basis and (result.market_status == "checked" or result.market_no_match):
+            result = replace(result, market_source=f"{result.market_source} · {basis}")
     except _UNAVAILABLE:
-        return result
+        pass
     except _UNREADABLE:
-        return replace(result, market_status="unreadable")
+        result = replace(result, market_status="unreadable")
+    if supplement and deadline is not None:
+        return _supplement(result, address, unit, building, as_of, deadline)
+    return result

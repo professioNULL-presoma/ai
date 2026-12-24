@@ -8,6 +8,7 @@ from engine.market.address import Resolution, resolve
 from engine.market.priority import priority_repayment
 from engine.market.public_data import Snapshot, lookup
 from engine.market.ratios import HugInputs, RatioPolicy, calculate
+from engine.market.vworld_apartment import regular_year
 from engine.market.whole_house import WholeHouseEvidence, calculate_whole_house
 from engine.schema import CheckRequest, ItemId, ItemResult, RegistryFacts
 
@@ -39,7 +40,7 @@ def inspect_market(
         req, resolve_address=resolve_address, query=query, as_of=as_of, max_months=max_months,
     )
     return assess(req, facts, resolution, snapshot, policy=policy, prior_deposits=prior_deposits,
-                  hug=hug, debt_status=debt_status, whole_evidence=whole_evidence)
+                  hug=hug, debt_status=debt_status, whole_evidence=whole_evidence, as_of=as_of)
 
 
 def price_cutoff(contract_date: date, as_of: date | None = None) -> date | None:
@@ -58,6 +59,14 @@ def _dated_prices(data: Snapshot, cutoff: date | None) -> Snapshot:
     if invalid(data.market_price, data.market_date):
         data = replace(data, market_price=None, market_status="missing", market_date=None,
                        market_source="", market_no_match=False, market_months=0, trade_count=0)
+    # 1월 기준일이 계약 전이라도 정기 공시 전에는 해당 연도 금액을 재사용할 수 없다.
+    if (data.vworld_reason is not None and data.public_price is not None
+            and (data.vworld_reason != "matched" or data.public_status != "checked"
+                 or data.public_date is None or cutoff is None or data.public_date.year != regular_year(cutoff)
+                 or (data.public_date.month, data.public_date.day) != (1, 1))):
+        data = replace(data, public_price=None, public_status="missing", public_date=None,
+                       public_source="브이월드 공동주택가격 · 정기 공시 근거 미확인",
+                       vworld_reason="outside_cutoff" if data.vworld_reason == "matched" else data.vworld_reason)
     if invalid(data.public_price, data.public_date):
         data = replace(data, public_price=None, public_status="missing", public_date=None, public_source="")
     house = data.whole_house
@@ -94,6 +103,7 @@ def assess(
     policy: RatioPolicy = RatioPolicy(), prior_deposits: int | None = None,
     hug: HugInputs | None = None, debt_status: str | None = None,
     whole_evidence: WholeHouseEvidence | None = None, local_document: bool = False,
+    as_of: date | None = None,
 ) -> Report:
     addr = resolution.address
     if addr is None:
@@ -108,7 +118,7 @@ def assess(
                             source="행정안전부 주소 검색") for i in ITEM_IDS]
         return Report(items, Snapshot(), resolution.reason)
 
-    snapshot = _dated_prices(snapshot, price_cutoff(req.contract_date))
+    snapshot = _dated_prices(snapshot, price_cutoff(req.contract_date, as_of))
     sale_source = snapshot.market_source
     public_source = snapshot.public_source
     if snapshot.market_date:
@@ -158,6 +168,7 @@ def assess(
             # 등기된 임차권 합계는 전체 선순위 임차보증금과 구분한다.
             registered_deposits=facts.tenant_deposit_total if debt_status in (None, "checked") else None,
             building_use=snapshot.building_use, sale_months=snapshot.market_months,
+            vworld_reason=snapshot.vworld_reason,
             sale_no_match=(identified and snapshot.market_no_match and snapshot.trade_count == 0
                            and snapshot.market_date is None),
         )

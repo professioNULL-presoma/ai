@@ -26,8 +26,8 @@ def main(args=None):
         present = bool(getattr(settings, key.lower()).get_secret_value().strip())
         ready &= present
         print(key, "설정됨" if present else "미설정")
-    print("VWORLD_API_KEY", "설정됨" if os.getenv("VWORLD_API_KEY", "").strip() else "미설정",
-          "(개별주택가격 조회용)")
+    for name in ("VWORLD_API_KEY", "VWORLD_DOMAIN"):
+        print(name, "설정됨" if os.getenv(name, "").strip() else "미설정")
     if not options.live:
         return 0
     if not ready or not sys.stdin.isatty():
@@ -39,7 +39,9 @@ def main(args=None):
     if day is None:
         parser.error("계약 전날을 확인할 수 없습니다.")
     print("검증이 허가된 비개인 표본만 사용하세요. 도로명·지번은 외부 조회에 사용됩니다.")
-    print("동·호는 로컬에서 대조합니다. 빈 줄을 입력하면 종료합니다.")
+    if not options.batch:
+        print("공동주택가격 보완 시 브이월드에 필지번호·호수·기준연도를 보냅니다.")
+    print("빈 줄을 입력하면 종료합니다.")
     total = resolved = matched = priced = traded = 0
     whole = 0
     for case in range(1, 6):

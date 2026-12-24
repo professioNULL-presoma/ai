@@ -123,13 +123,14 @@ class _MarketSummary(logging.Handler):
     """로컬 모드에서 정해진 서비스와 상태만 센다. 원본 로그는 저장하지 않는다."""
 
     _event = re.compile(
-        r"market api=(juso|getIndvdHousingPriceAttr|getBr(?:ExposPubuseArea|Hsprc|Title)Info|"
+        r"market api=(juso|get(?:Indvd|Apart)HousingPriceAttr|getBr(?:ExposPubuseArea|Hsprc|Title)Info|"
         r"getRTMSDataSvc(?:AptTradeDev|RHTrade2|OffiTrade|SHTrade)|trade)"
         r"(?: elapsed_ms=[0-9]+)? outcome=(http_[1-5][0-9]{2}|received|no_key|no_result|"
         r"empty_response|network_error|timeout|budget_exhausted|multiple|mismatch|unique|"
         r"invalid_input|invalid_response|no_rows|no_match|no_building_name|no_unique_unit|no_unique_title|"
         r"unsupported_use|unconfirmed_house_type|service_error|ambiguous_names|"
-        r"confirmed_zero_trades|unavailable)"
+        r"confirmed_zero_trades|unavailable|matched|conflict|outside_cutoff|incomplete_page|"
+        r"invalid_target|not_configured|busy|transient_error)"
         r"(?: reason=([0-9]{2}|unknown|lot_mismatch|ineligible_unit|dong_mismatch|ho_mismatch|"
         r"duplicate_unit|ambiguous_dong|unverified_dong|building_mismatch|requested_building_mismatch|"
         r"floor_mismatch|road_mismatch|missing_unit_id|invalid_area|wrong_register|unit_id_mismatch|"

@@ -1,4 +1,4 @@
-"""승인받은 비개인 표본의 공동주택가격 대조 전용. /check와 평가에는 연결하지 않는다."""
+"""브이월드 공동주택가격 조회와 호별 대조. 조회 기준일은 호출자가 정한다."""
 
 import asyncio
 import json
@@ -189,8 +189,13 @@ def _match(rows, params, address, area, building, dong):
     return Candidate("matched", amount, standard, max(updates, default=None))
 
 
+def regular_year(as_of: date) -> int:
+    """1월 기준 정기 공시분에 적용하는 연도 경계. 갱신일과 구분한다."""
+    return as_of.year if as_of >= date(as_of.year, 4, 30) else as_of.year - 1
+
+
 async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, batch=False) -> Candidate:
-    """deadline은 호출자의 monotonic 절대 기한. 독립 일괄 검증만 더 길게 기다린다."""
+    """deadline은 호출자의 monotonic 절대 기한. batch는 요청 8초, 전체 12초 한도다."""
     budget, per_try = (12.0, 8.0) if batch else (8.0, 4.0)
     if not isfinite(deadline):
         return Candidate("invalid_target")
@@ -200,7 +205,7 @@ async def lookup(address, as_of: date, *, area_m2: Decimal, deadline: float, bat
         building = _building(address.building_name, address)
         dong = _dong(address.dong, building)
         # 정기 공시(1월 기준)만 사용한다. as_of는 호출자가 정한 조회 가능 마지막 날이다.
-        year = as_of.year if as_of >= date(as_of.year, 4, 30) else as_of.year - 1
+        year = regular_year(as_of)
         if (year < 1 or not _number(address.ho)
                 or (address.floor not in (None, "") and not _number(address.floor))
                 or not building or _area(str(area_m2)) != area_m2):
